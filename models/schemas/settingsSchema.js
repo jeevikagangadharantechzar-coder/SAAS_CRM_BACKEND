@@ -3,7 +3,8 @@ import mongoose from "mongoose";
 const settingsSchema = new mongoose.Schema(
   {
     companyName: { type: String, default: "My Company" },
-    logo:        { type: String, default: null },
+    logo:        { type: String, default: null }, // light-theme logo
+    logoDark:    { type: String, default: null }, // dark-theme logo (falls back to logo)
     favicon:     { type: String, default: null },
     invoiceLogo: { type: String, default: null },
 

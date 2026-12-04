@@ -23,6 +23,17 @@ router.post(
 );
 
 /**
+ * UPDATE company logo shown in dark theme
+ */
+router.post(
+  "/logo-dark",
+  protect,
+  adminCreateOnly,
+  uploadCompanyLogo.single("logo"),
+  indexControllers.settingsController.updateLogoDark
+);
+
+/**
  * UPDATE favicon
  */
 router.post(

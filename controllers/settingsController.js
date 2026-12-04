@@ -44,6 +44,22 @@ export default {
     }
   },
 
+  updateLogoDark: async (req, res) => {
+    try {
+      if (!req.file) return res.status(400).json({ message: "Dark mode logo file is required" });
+      const Settings = getSettings(req);
+      const logoPath = req.file.path.replace(/\\/g, "/");
+      let settings = await Settings.findOne();
+      if (!settings) settings = new Settings({ logoDark: logoPath });
+      else settings.logoDark = logoPath;
+      await settings.save();
+      res.status(200).json({ success: true, message: "Dark mode logo updated successfully", data: settings });
+    } catch (error) {
+      console.error("Update Dark Logo Error:", error);
+      res.status(500).json({ message: "Server Error" });
+    }
+  },
+
   updateFavicon: async (req, res) => {
     try {
       if (!req.file) return res.status(400).json({ message: "Favicon file is required" });

@@ -10,6 +10,10 @@ const settingsSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
+    logoDark: {
+      type: String,
+      default: null,
+    },
     favicon: {               
       type: String,
       default: null,
