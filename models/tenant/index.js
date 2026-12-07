@@ -50,6 +50,7 @@ import documentAssignmentSchema   from "../schemas/documentAssignmentSchema.js";
 import catalogCategorySchema      from "../schemas/catalogCategorySchema.js";
 import catalogItemSchema          from "../schemas/catalogItemSchema.js";
 import leadTableConfigSchema      from "../schemas/leadTableConfigSchema.js";
+import assignmentConfigSchema     from "../schemas/assignmentConfigSchema.js";
 
 
 const MODEL_MAP = [
@@ -105,6 +106,7 @@ const MODEL_MAP = [
   ["CatalogCategory",       catalogCategorySchema],
   ["CatalogItem",           catalogItemSchema],
   ["LeadTableConfig",       leadTableConfigSchema],
+  ["AssignmentConfig",      assignmentConfigSchema],
 ];
 
 /**
@@ -178,5 +180,6 @@ export function getTenantModels(conn) {
     CatalogCategory:       conn.model("CatalogCategory"),
     CatalogItem:           conn.model("CatalogItem"),
     LeadTableConfig:       conn.model("LeadTableConfig"),
+    AssignmentConfig:      conn.model("AssignmentConfig"),
   };
 }

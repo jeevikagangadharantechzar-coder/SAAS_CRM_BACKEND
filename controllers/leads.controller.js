@@ -34,7 +34,7 @@ const getModels = (req) => {
   };
 };
 
-import { pickNextSalesUser } from "../services/leadAssignment.js";
+import { createAssignmentRotator, buildUserMatcher, isUserActive } from "../services/leadAssignment.js";
 
 // Same shape as dealDetail.controller.js's activity-log helpers — kept
 // local here since Lead's activity log lives in this file rather than a
@@ -187,14 +187,18 @@ export default {
         data.images = [...existingImages, ...newImages];
       }
 
+      // Manual creation never uses the automatic rotation (that's only for
+      // incoming / bulk-imported leads — Settings → Lead Assignment). The
+      // Admin picks the assignee, and an empty pick means the Admin keeps it;
+      // a Sales-type creator's form already sends themselves. An inactive
+      // pick also falls back to the creator, so a lead never sits with
+      // someone who can't work it.
       if (!data.assignTo || data.assignTo === "") {
-        data.assignTo = await pickNextSalesUser(User, Lead);
+        data.assignTo = req.user._id;
       } else {
-        // If an explicit assignTo was provided, verify the assignee is active.
-        // If inactive, re-assign via round-robin so the lead is never assigned to an inactive user.
         const assignedUser = await User.findById(data.assignTo).select("status").lean();
         if (assignedUser && String(assignedUser.status || "").trim().toLowerCase() === "inactive") {
-          data.assignTo = await pickNextSalesUser(User, Lead);
+          data.assignTo = req.user._id;
         }
       }
       if (!data.followUpDate || data.followUpDate === "") data.followUpDate = new Date();
@@ -1517,52 +1521,29 @@ const leads = await leadQuery;
       const allowedStatuses = ["New", "Hot", "Warm", "Cold", "Junk", "Converted", "Rejected"];
       const results = { created: 0, failed: 0, errors: [] };
 
-      // A Sales user's own import always lands on their own desk — the
-      // "Assign To" column (and round-robin) only apply to Admin imports,
-      // same as CreateLeads.jsx already auto-assigns a single lead to self
-      // for non-Admins. Without this, a blank/mismatched Assign To cell in
-      // a sales person's file could hand their own leads to a *different*
-      // sales user via round-robin.
+      // A Sales-type user's own import always lands on their own desk — the
+      // "Assign To" column and the rotation only apply to Admin imports.
       const isAdminImporter = req.user.role?.name === "Admin";
 
-      // Resolve all users and the round-robin starting point once, up front,
-      // instead of re-querying per row (which was the bottleneck at scale).
-      const users = await User
-        .find({})
-        .populate("role", "name")
-        .select("_id email role status createdAt")
-        .sort({ createdAt: 1, _id: 1 })
-        .lean();
+      // Admin only: how to assign rows. The frontend asks when the file has
+      // assignees in it —
+      //   "file"     → use the row's Assign To (email or full name); rows
+      //                with no match / an inactive user go to the rotation
+      //   "rotation" → ignore the column, everyone goes to the rotation
+      // (Settings → Lead Assignment decides who's in the rotation.)
+      const assignMode = req.body.assignMode === "rotation" ? "rotation" : "file";
 
-      const isUserActive = (u) => !u.status || String(u.status).trim().toLowerCase() !== "inactive";
-
-      const salesUsers = users.filter((u) => {
-        const roleName =
-          typeof u.role === "string" ? u.role : u.role?.name || u.role?.roleName || "";
-        return String(roleName).toLowerCase() === "sales" && isUserActive(u);
-      });
-
-      const emailToUserId = new Map(
-        users
-          .filter((u) => u.email && isUserActive(u))
-          .map((u) => [String(u.email).toLowerCase(), u._id])
-      );
-
-      let roundRobinIdx = -1;
-      if (salesUsers.length) {
-        const lastLead = await Lead.findOne({ assignTo: { $ne: null } })
-          .sort({ createdAt: -1, _id: -1 })
-          .select("assignTo")
-          .lean();
-        roundRobinIdx = lastLead?.assignTo
-          ? salesUsers.findIndex((u) => u._id.toString() === lastLead.assignTo.toString())
-          : -1;
+      // Users + rotation are loaded once, up front — not per row.
+      let matchUser = () => null;
+      let rotator = null;
+      if (isAdminImporter) {
+        if (assignMode === "file") {
+          const users = await User.find({}).select("_id email firstName lastName status").lean();
+          matchUser = buildUserMatcher(users);
+        }
+        rotator = await createAssignmentRotator(User, "lead");
       }
-      const nextSalesUser = () => {
-        if (!salesUsers.length) return null;
-        roundRobinIdx = (roundRobinIdx + 1) % salesUsers.length;
-        return salesUsers[roundRobinIdx]._id;
-      };
+      const assignStats = { fromFile: 0, fromRotation: 0, unassigned: 0 };
 
       const ops = [];
       const opRowNums = [];
@@ -1581,14 +1562,19 @@ const leads = await leadQuery;
           continue;
         }
 
-        let assignTo;
+        let assignTo = null;
         if (isAdminImporter) {
-          assignTo = null;
-          const assignToEmail = String(row.assignTo || "").trim();
-          if (assignToEmail) {
-            assignTo = emailToUserId.get(assignToEmail.toLowerCase()) || null;
+          if (assignMode === "file") {
+            const matched = matchUser(row.assignTo);
+            if (matched && isUserActive(matched)) {
+              assignTo = matched._id;
+              assignStats.fromFile++;
+            }
           }
-          if (!assignTo) assignTo = nextSalesUser();
+          if (!assignTo) {
+            assignTo = rotator.next();
+            assignTo ? assignStats.fromRotation++ : assignStats.unassigned++;
+          }
         } else {
           assignTo = req.user._id;
         }
@@ -1637,7 +1623,10 @@ const leads = await leadQuery;
         }
       }
 
-      res.status(200).json({ success: true, ...results });
+      // Save where the rotation stopped so the next incoming lead continues from there.
+      if (rotator) await rotator.commit();
+
+      res.status(200).json({ success: true, ...results, ...(isAdminImporter && { assignment: assignStats }) });
     } catch (error) {
       console.error("Error bulk-importing leads:", error);
       res.status(500).json({ success: false, message: error.message });

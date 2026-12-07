@@ -1,3 +1,4 @@
+import { pickNextAssignee } from "../services/leadAssignment.js";
 import { getTenantModels } from "../models/tenant/index.js";
 
 export default {
@@ -46,6 +47,7 @@ export default {
         companyName: name, // Fallback company name
         source: "99acres",
         status: "Cold",
+        assignTo: await pickNextAssignee(Lead, "lead"), // Settings → Lead Assignment rotation
         address: city,
         requirement: category,
         notes: `Auto-captured from 99acres integration.\nCity: ${city}\nCategory/Project: ${category}\nRaw Data: ${JSON.stringify(data)}`,

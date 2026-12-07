@@ -1,3 +1,4 @@
+import { pickNextAssignee } from "../services/leadAssignment.js";
 import { getTenantModels } from "../models/tenant/index.js";
 
 export default {
@@ -48,6 +49,7 @@ export default {
         companyName: name, // Fallback company name
         source: "Justdial",
         status: "Cold",
+        assignTo: await pickNextAssignee(Lead, "lead"), // Settings → Lead Assignment rotation
         address: city,
         requirement: category,
         notes: `Auto-captured from Justdial integration.\nCity: ${city}\nCategory: ${category}\nRaw Data: ${JSON.stringify(data)}`,

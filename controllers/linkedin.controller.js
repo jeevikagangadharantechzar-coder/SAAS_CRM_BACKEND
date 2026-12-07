@@ -1,3 +1,4 @@
+import { pickNextAssignee } from "../services/leadAssignment.js";
 import crypto from "crypto";
 import axios from "axios";
 import { getTenantModels } from "../models/tenant/index.js";
@@ -475,6 +476,7 @@ export default {
             status: "Cold",
             linkedinLeadId,
             linkedinCampaignId: element.campaign || "",
+            assignTo: await pickNextAssignee(Lead, "lead"), // Settings → Lead Assignment rotation
             linkedinCampaignName: campaignName,
             linkedinFormId: integration.leadFormUrn,
             linkedinFormName: integration.leadFormName,
@@ -636,6 +638,7 @@ export const processLinkedInLeadWebhook = async (req, res) => {
       status: "Cold",
       linkedinLeadId,
       linkedinCampaignId: leadData.campaign || "",
+      assignTo: await pickNextAssignee(Lead, "lead"), // Settings → Lead Assignment rotation
       linkedinCampaignName: campaignName,
       linkedinFormId: integration.leadFormUrn,
       linkedinFormName: integration.leadFormName,

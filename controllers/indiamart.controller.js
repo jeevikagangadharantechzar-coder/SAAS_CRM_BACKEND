@@ -1,3 +1,4 @@
+import { pickNextAssignee } from "../services/leadAssignment.js";
 import crypto from "crypto";
 import axios from "axios";
 import moment from "moment";
@@ -250,6 +251,9 @@ export default {
                 if (Lead.schema.paths.state) {
                   leadFields.state = record.SENDER_STATE || "";
                 }
+
+                // Settings → Lead Assignment rotation (was left unassigned before)
+                leadFields.assignTo = await pickNextAssignee(Lead, "lead");
 
                 await Lead.create(leadFields);
                 totalImported++;

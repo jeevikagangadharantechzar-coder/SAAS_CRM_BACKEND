@@ -3,8 +3,16 @@ import { protect, adminCreateOnly } from "../middlewares/auth.middleware.js";
 import settingsController from "../controllers/settingsController.js";
 import uploadCompanyLogo from "../middlewares/uploadCompanyLogo.js";
 import indexControllers from "../controllers/index.controllers.js";
+import leadAssignmentController from "../controllers/leadAssignment.controller.js";
 
 const router = express.Router();
+
+/**
+ * Lead Assignment — who receives incoming / bulk-imported leads and deals
+ * (round robin). Admin only.
+ */
+router.get("/lead-assignment", protect, adminCreateOnly, leadAssignmentController.getLeadAssignment);
+router.put("/lead-assignment", protect, adminCreateOnly, leadAssignmentController.updateLeadAssignment);
 
 /**
  * GET company settings

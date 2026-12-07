@@ -20,6 +20,7 @@ import {
 import { hasRolePermission } from "../middlewares/auth.middleware.js";
 import { handleReassignmentOptions } from "../services/taskReassignmentService.js";
 import { propagateClientDetails } from "../services/dealContactSync.service.js";
+import { createAssignmentRotator, buildUserMatcher, isUserActive } from "../services/leadAssignment.js";
 
 // Legacy fallbacks
 import DealLegacy         from "../models/deals.model.js";
@@ -323,7 +324,10 @@ export default {
       const images = (req.files?.images || []).map((f) => mapFileToAttachment(f, req.user._id));
       const deal = new Deal({
         dealName,
-        assignedTo: assignTo || null,
+        // Manual deals never use the automatic rotation: the Admin picks the
+        // assignee (empty = the Admin keeps it), a Sales-type creator's form
+        // sends themselves.
+        assignedTo: assignTo || req.user._id,
         value: formattedValue,
         currency: currency || "INR",
         stage: dealStage,
@@ -1503,14 +1507,25 @@ export default {
       // half-filled template), which shouldn't be possible for a Sales import.
       const isAdminImporter = req.user.role?.name === "Admin";
 
-      // Resolve all users once, up front, instead of a findOne per row.
-      const users = await User.find({}).select("_id email status").lean();
-      const isUserActive = (u) => !u.status || String(u.status).trim().toLowerCase() !== "inactive";
-      const emailToUserId = new Map(
-        users
-          .filter((u) => u.email && isUserActive(u))
-          .map((u) => [String(u.email).toLowerCase(), u._id])
-      );
+      // Admin only — same choice as lead import (the frontend asks when the
+      // file has assignees in it):
+      //   "file"     → the row's Assigned To (email or full name); no match /
+      //                inactive user → the rotation
+      //   "rotation" → everyone goes to the rotation
+      // Uses the same users as leads (Settings → Lead Assignment), with its
+      // own rotation position.
+      const assignMode = req.body.assignMode === "rotation" ? "rotation" : "file";
+
+      let matchUser = () => null;
+      let rotator = null;
+      if (isAdminImporter) {
+        if (assignMode === "file") {
+          const users = await User.find({}).select("_id email firstName lastName status").lean();
+          matchUser = buildUserMatcher(users);
+        }
+        rotator = await createAssignmentRotator(User, "deal");
+      }
+      const assignStats = { fromFile: 0, fromRotation: 0, unassigned: 0 };
 
       const ops = [];
       const opRowNums = [];
@@ -1529,12 +1544,18 @@ export default {
           continue;
         }
 
-        let assignedTo;
+        let assignedTo = null;
         if (isAdminImporter) {
-          assignedTo = null;
-          const assignedToEmail = String(row.assignedTo || "").trim();
-          if (assignedToEmail) {
-            assignedTo = emailToUserId.get(assignedToEmail.toLowerCase()) || null;
+          if (assignMode === "file") {
+            const matched = matchUser(row.assignedTo);
+            if (matched && isUserActive(matched)) {
+              assignedTo = matched._id;
+              assignStats.fromFile++;
+            }
+          }
+          if (!assignedTo) {
+            assignedTo = rotator.next();
+            assignedTo ? assignStats.fromRotation++ : assignStats.unassigned++;
           }
         } else {
           assignedTo = req.user._id;
@@ -1594,7 +1615,10 @@ export default {
         }
       }
 
-      res.status(200).json({ success: true, ...results });
+      // Save where the rotation stopped so the next import continues from there.
+      if (rotator) await rotator.commit();
+
+      res.status(200).json({ success: true, ...results, ...(isAdminImporter && { assignment: assignStats }) });
     } catch (error) {
       console.error("Error bulk-importing deals:", error);
       res.status(500).json({ success: false, message: error.message });
