@@ -44,6 +44,19 @@ const leadSchema = new mongoose.Schema(
       },
     ],
 
+    // Lead manager — a team manager the Admin attaches to THIS lead only
+    // (e.g. an outside manager). They see and work on this one lead without
+    // seeing the sales person's other leads. Admin-only; one per lead;
+    // carried over to the deal on conversion.
+    manager: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null, index: true },
+    managerHistory: [
+      {
+        manager:   { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null }, // null = removed
+        changedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+        changedAt: { type: Date, default: Date.now },
+      },
+    ],
+
     // False while the item is overdue on an expired Target and awaiting admin
     // reassignment — the owning sales person keeps seeing it (read-only) until
     // it's reassigned back to them or someone else.
@@ -131,6 +144,9 @@ const leadSchema = new mongoose.Schema(
         note:      { type: String, required: true },
         audioPath: { type: String, default: null },
         audioName: { type: String, default: null },
+        // Who wrote it (sales person, their manager or the Admin). Null on
+        // notes written before this field existed.
+        createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
         createdAt: { type: Date, default: Date.now },
       },
     ],

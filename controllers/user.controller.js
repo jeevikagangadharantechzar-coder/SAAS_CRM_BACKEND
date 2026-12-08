@@ -17,8 +17,17 @@ import SettingsLegacy from "../models/Settings.js";
 import Tenant from "../models/master/Tenant.js";
 import { getTenantDB } from "../config/tenantDB.js";
 import { isFeatureEnabled } from "../utils/planFeatures.js";
+import RoleLegacy from "../models/role.model.js";
+import LeadLegacy from "../models/leads.model.js";
+import DealLegacy from "../models/deals.model.js";
+import { isAdminUser, isManagerRole, resolveReportsTo, releaseTeams } from "../services/team.service.js";
 
 dotenv.config();
+
+const getUserRoleModels = (req) =>
+  req.tenantDB
+    ? { User: getTenantModels(req.tenantDB).User, Role: getTenantModels(req.tenantDB).Role }
+    : { User: UserLegacy, Role: RoleLegacy };
 
 const generateToken = (id, tenant = null, tokenVersion = 0, sessionId = null) =>
   jwt.sign(
@@ -147,11 +156,19 @@ const sendNewUserWelcomeEmail = async ({ req, firstName, lastName, email, passwo
 
 const createUser = async (req, res) => {
   try {
-    const User = req.tenantDB ? getTenantModels(req.tenantDB).User : UserLegacy;
+    const { User, Role } = getUserRoleModels(req);
     const {
       firstName, lastName, email, password, mobileNumber,
       role, status, gender, address, dateOfBirth,
     } = req.body;
+
+    // Manager ("Reports to") — validated before anything is saved.
+    const roleDoc = role ? await Role.findById(role).lean() : null;
+    const reportsToResult = await resolveReportsTo(User, { role: roleDoc, value: req.body.reportsTo });
+    if (reportsToResult.error) {
+      if (req.file) fs.unlinkSync(req.file.path);
+      return res.status(400).json({ success: false, message: reportsToResult.error });
+    }
 
     // Limit check
     if (req.tenant) {
@@ -187,6 +204,7 @@ const createUser = async (req, res) => {
       firstName, lastName, email, password: hashedPassword, mobileNumber,
       role, status, gender, address, dateOfBirth: dateOfBirth || null, profileImage,
       currency: req.user.currency,
+      reportsTo: reportsToResult.value || null,
     });
     res.status(201).json(user);
 
@@ -236,6 +254,63 @@ const getUsers = async (req, res) => {
   }
 };
 
+// GET /users/my-team-summary — managers' dashboard card: who works under them,
+// and the leads/deals the Admin attached them to whose sales person is NOT
+// in their team (record.manager = me). Non-managers get { isManager: false }.
+const getMyTeamSummary = async (req, res) => {
+  try {
+    if (!isManagerRole(req.user?.role)) return res.json({ isManager: false });
+    const models = req.tenantDB ? getTenantModels(req.tenantDB) : null;
+    const User = models ? models.User : UserLegacy;
+    const Lead = models ? models.Lead : LeadLegacy;
+    const Deal = models ? models.Deal : DealLegacy;
+
+    const members = await User.find({ reportsTo: req.user._id })
+      .populate("role", "name")
+      .select("firstName lastName email status role")
+      .sort({ firstName: 1, lastName: 1 })
+      .lean();
+    const teamIds = [req.user._id, ...members.map((m) => m._id)];
+
+    const outsideFilter = (field) => ({ manager: req.user._id, [field]: { $nin: teamIds }, trash: { $ne: true } });
+    const [leadCount, dealCount, leads, deals] = await Promise.all([
+      Lead.countDocuments(outsideFilter("assignTo")),
+      Deal.countDocuments(outsideFilter("assignedTo")),
+      Lead.find(outsideFilter("assignTo")).populate("assignTo", "firstName lastName")
+        .select("leadName status assignTo").sort({ updatedAt: -1 }).limit(8).lean(),
+      Deal.find(outsideFilter("assignedTo")).populate("assignedTo", "firstName lastName")
+        .select("dealName stage assignedTo").sort({ updatedAt: -1 }).limit(8).lean(),
+    ]);
+
+    res.json({
+      isManager: true,
+      members,
+      teamCount: members.length,
+      activeCount: members.filter((m) => String(m.status || "").toLowerCase() !== "inactive").length,
+      attached: { leadCount, dealCount, leads, deals },
+    });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
+// GET /users/my-team — the logged-in manager's team members ([] for anyone
+// who isn't a manager). Admins use the full user list instead.
+const getMyTeam = async (req, res) => {
+  try {
+    const User = req.tenantDB ? getTenantModels(req.tenantDB).User : UserLegacy;
+    if (!isManagerRole(req.user?.role)) return res.json({ users: [], total: 0 });
+    const users = await User.find({ reportsTo: req.user._id })
+      .populate("role", "name")
+      .select("firstName lastName email mobileNumber profileImage status role reportsTo createdAt")
+      .sort({ firstName: 1, lastName: 1 })
+      .lean();
+    res.json({ users, total: users.length });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
 const getMe = async (req, res) => {
   try {
     const User = req.tenantDB ? getTenantModels(req.tenantDB).User : UserLegacy;
@@ -266,6 +341,7 @@ const getMe = async (req, res) => {
       email: user.email,
       profileImage: user.profileImage,
       role: user.role,
+      reportsTo: user.reportsTo || null,
       tenantLimit,
       currency: user.currency || null,
       planFeatures,
@@ -281,18 +357,36 @@ const getMe = async (req, res) => {
 
 const updateUser = async (req, res) => {
   try {
-    const User = req.tenantDB ? getTenantModels(req.tenantDB).User : UserLegacy;
+    const { User, Role } = getUserRoleModels(req);
     const { id } = req.params;
     const {
       firstName, lastName, email, mobileNumber,
       role, status, gender, address, dateOfBirth,
     } = req.body;
 
-    const user = await User.findById(id);
+    const user = await User.findById(id).populate("role");
     if (!user) {
       if (req.file) fs.unlinkSync(req.file.path);
       return res.status(404).json({ message: "User not found" });
     }
+
+    // Manager ("Reports to"). Only the Admin may change it — this route is
+    // also open to users editing their own profile, so anyone else's value is
+    // ignored. A role change to Admin / manager always clears it.
+    const newRoleDoc = role && String(role) !== String(user.role?._id)
+      ? await Role.findById(role).lean()
+      : user.role;
+    const reportsToResult = await resolveReportsTo(User, {
+      userId: user._id,
+      role: newRoleDoc,
+      value: isAdminUser(req.user) ? req.body.reportsTo : undefined,
+    });
+    if (reportsToResult.error) {
+      if (req.file) fs.unlinkSync(req.file.path);
+      return res.status(400).json({ success: false, message: reportsToResult.error });
+    }
+    const wasManager = isManagerRole(user.role);
+    const staysManager = isManagerRole(newRoleDoc);
 
     if (dateOfBirth && !userService.validateAge(dateOfBirth)) {
       if (req.file) fs.unlinkSync(req.file.path);
@@ -308,11 +402,17 @@ const updateUser = async (req, res) => {
       profileImage = req.file.filename;
     }
 
+    const update = { firstName, lastName, email, mobileNumber, role, status, gender, address, dateOfBirth: dateOfBirth || null, profileImage };
+    if (reportsToResult.value !== undefined) update.reportsTo = reportsToResult.value;
+
     const updatedUser = await User.findByIdAndUpdate(
       id,
-      { firstName, lastName, email, mobileNumber, role, status, gender, address, dateOfBirth: dateOfBirth || null, profileImage },
+      update,
       { new: true, runValidators: true }
     ).populate("role");
+
+    // No longer a manager → their team members now have no manager.
+    if (wasManager && !staysManager) await releaseTeams(User, user._id);
 
     res.json(updatedUser);
   } catch (err) {
@@ -327,6 +427,8 @@ const deleteUser = async (req, res) => {
     const { id } = req.params;
     const deletedUser = await User.findByIdAndDelete(id);
     if (!deletedUser) return res.status(404).json({ message: "User not found" });
+    // A deleted manager's team members now have no manager.
+    await releaseTeams(User, deletedUser._id);
     res.json({ message: "User deleted successfully" });
   } catch (err) {
     res.status(500).json({ message: err.message });
@@ -898,6 +1000,8 @@ export default {
   createUser,
   getUsers,
   getMe,
+  getMyTeam,
+  getMyTeamSummary,
   updateUser,
   deleteUser,
   loginUser,

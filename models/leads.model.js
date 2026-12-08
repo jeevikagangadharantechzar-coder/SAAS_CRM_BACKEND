@@ -19,6 +19,13 @@ const leadSchema = new mongoose.Schema(
     requirement: { type: String },
 
     assignTo: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+    // Admin-attached team manager for this one lead (see schemas/leadSchema.js).
+    manager: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null, index: true },
+    managerHistory: [{
+      manager:   { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+      changedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+      changedAt: { type: Date, default: Date.now },
+    }],
 
     address: { type: String },
     city: { type: String },

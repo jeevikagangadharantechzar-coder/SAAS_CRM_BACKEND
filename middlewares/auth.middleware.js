@@ -9,6 +9,7 @@ import Tenant from "../models/master/Tenant.js";
 import UserLegacy from "../models/user.model.js";
 import LeadLegacy from "../models/leads.model.js";
 import DealLegacy from "../models/deals.model.js";
+import { isManagerUser, canActOnRecord } from "../services/team.service.js";
 
 dotenv.config();
 
@@ -157,6 +158,11 @@ export const adminOrAssigned = async (req, res, next) => {
 
     if (roleName === "admin") return next();
 
+    // Team managers work on their team's leads — and on any single lead the
+    // Admin attached them to (lead.manager) — like the Admin does, except
+    // deleting, which stays Admin-only (see blockManagers).
+    if (isManagerUser(req.user) && (await canActOnRecord(req, lead.assignTo, lead.manager))) return next();
+
     if (lead.assignTo && lead.assignTo.toString() === req.user._id.toString()) {
       // Disabled (overdue, pending admin reassignment) leads are read-only for
       // the sales person — GET is fine, any write is blocked until reassigned.
@@ -207,6 +213,11 @@ export const adminOrAssignedToDeal = async (req, res, next) => {
 
     if (roleName === "admin") return next();
 
+    // Team managers work on their team's deals — and on any single deal the
+    // Admin attached them to (deal.manager) — like the Admin does, except
+    // deleting, which stays Admin-only (see blockManagers).
+    if (isManagerUser(req.user) && (await canActOnRecord(req, deal.assignedTo, deal.manager))) return next();
+
     // "View All Deals" grants read access to any deal; writes still require
     // being the assignee.
     if (req.method === "GET" && req.user.role?.permissions?.deals_view_all) return next();
@@ -232,7 +243,7 @@ export const adminOrAssignedToDeal = async (req, res, next) => {
 
 export const adminOrSales = (req, res, next) => {
   const roleName = req.user.role.name?.toLowerCase();
-  if (roleName === "admin" || isSalesLike(roleName)) return next();
+  if (roleName === "admin" || isSalesLike(roleName) || isManagerUser(req.user)) return next();
   return res.status(403).json({ message: "Access denied: Admins, Sales, Finance or Accounts only" });
 };
 
@@ -263,3 +274,18 @@ export const requirePermission = (...keys) => (req, res, next) => {
 // in when the Admin has ticked the given toggle (e.g. "create_deal").
 export const salesLikeOrPermission = (key) => (req, res, next) =>
   isSalesLike(req.user.role?.name) ? next() : requirePermission(key)(req, res, next);
+
+// Admin + sales-like roles (adminOnly) plus team managers — for routes a
+// manager needs on their team's records (reject, rejected lists). The
+// controller still limits a manager to their own team.
+export const adminSalesOrManager = (req, res, next) =>
+  isManagerUser(req.user) ? next() : adminOnly(req, res, next);
+
+// Deleting / trashing stays with the Admin (and whoever could already do it);
+// team managers supervise but never delete.
+export const blockManagers = (req, res, next) => {
+  if (isManagerUser(req.user)) {
+    return res.status(403).json({ message: "Only the Admin can delete or trash records" });
+  }
+  next();
+};

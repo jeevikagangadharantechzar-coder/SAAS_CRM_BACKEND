@@ -7,6 +7,8 @@ import {
   adminOrAssignedToDeal,
   requirePermission,
   salesLikeOrPermission,
+  adminSalesOrManager,
+  blockManagers,
 } from "../middlewares/auth.middleware.js";
 import upload from "../middlewares/upload.js";
 import checkPlanFeature from "../middlewares/checkPlanFeature.js";
@@ -38,12 +40,12 @@ router.get("/check-duplicate", indexControllers.dealsController.checkDuplicateDe
 
 // Rejected deals — dedicated list + bulk delete + reject action (specific
 // routes, must come before the generic "/:id" routes below)
-router.get("/rejected", adminOnly, indexControllers.dealsController.getRejectedDeals);
+router.get("/rejected", adminSalesOrManager, indexControllers.dealsController.getRejectedDeals);
 router.post("/rejected/bulk-delete", adminOnly, indexControllers.dealsController.bulkDeleteRejectedDeals);
 router.get("/trash", adminOnly, indexControllers.dealsController.getTrashDeals);
 router.post("/trash/bulk-restore", adminOnly, indexControllers.dealsController.bulkRestoreDeals);
 router.post("/trash/bulk-delete", adminOnly, indexControllers.dealsController.bulkDeleteTrashDeals);
-router.patch("/:id/reject", adminOnly, indexControllers.dealsController.rejectDeal);
+router.patch("/:id/reject", adminSalesOrManager, adminOrAssignedToDeal, indexControllers.dealsController.rejectDeal);
 router.patch("/:id/trash", adminOnly, indexControllers.dealsController.trashDeal);
 router.patch("/:id/restore", adminOnly, indexControllers.dealsController.restoreDeal);
 
@@ -102,6 +104,7 @@ router.post(
 // Delete deal
 router.delete(
   "/delete-deal/:id",
+  blockManagers,
   adminOrAssignedToDeal,
   indexControllers.dealsController.deleteDeal
 );
@@ -110,6 +113,7 @@ router.delete(
 router.delete(
   "/bulk-delete",
   protect,
+  blockManagers,
   indexControllers.dealsController.bulkDeleteDeals
 );
 

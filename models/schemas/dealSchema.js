@@ -131,6 +131,17 @@ const dealSchema = new mongoose.Schema({
       assignedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
     },
   ],
+  // Deal manager — a team manager the Admin attaches to THIS deal only (see
+  // leadSchema.manager). Admin-only; one per deal; copied from the lead on
+  // conversion.
+  manager: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null, index: true },
+  managerHistory: [
+    {
+      manager:   { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null }, // null = removed
+      changedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+      changedAt: { type: Date, default: Date.now },
+    },
+  ],
   // Every edit of the deal's details (name, value, contact, address...),
   // oldest first — one entry per save, listing each field that changed, so
   // the Activity Log shows edits and not just stage/assignee moves.

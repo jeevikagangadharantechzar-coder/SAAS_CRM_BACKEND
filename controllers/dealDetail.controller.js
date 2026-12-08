@@ -8,6 +8,7 @@ import InvoiceLegacy   from "../models/invoice.model.js";
 import MassEmailLegacy from "../models/massEmail.model.js";
 import DealNoteLegacy  from "../models/dealNote.model.js";
 import UserLegacy      from "../models/user.model.js";
+import { attachPersonRoles } from "../services/team.service.js";
 
 const getModels = (req) => {
   if (req.tenantDB) return getTenantModels(req.tenantDB);
@@ -37,6 +38,8 @@ export default {
         .populate("attachments.uploadedBy", "firstName lastName")
         .populate("assignmentHistory.assignedTo", "firstName lastName")
         .populate("assignmentHistory.assignedBy", "firstName lastName")
+        .populate("managerHistory.manager", "firstName lastName")
+        .populate("managerHistory.changedBy", "firstName lastName")
         .populate("editHistory.editedBy", "firstName lastName")
         .populate("convertedBy", "firstName lastName");
       if (!deal) return res.status(404).json({ message: "Deal not found" });
@@ -88,6 +91,15 @@ export default {
           description: `Deal reassigned to ${nameOf(h.assignedTo) || "Unknown"}`,
           performedBy: asPerson(h.assignedBy),
           timestamp: h.assignedAt,
+        });
+      });
+
+      (deal.managerHistory || []).forEach((h) => {
+        events.push({
+          type: "manager_changed",
+          description: h.manager ? `Manager set to ${nameOf(h.manager)}` : "Manager removed",
+          performedBy: asPerson(h.changedBy),
+          timestamp: h.changedAt,
         });
       });
 
@@ -266,6 +278,8 @@ export default {
       // Newest first — most recent event (e.g. "Deal Won") at the top,
       // scrolling down moves further into the past.
       events.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+      // "Ravi K (Sales Manager)" — role shown next to whoever did each step.
+      await attachPersonRoles(getModels(req).User, events);
       res.status(200).json({ dealId, activity: events });
     } catch (err) {
       console.error("Get deal activity log error:", err);

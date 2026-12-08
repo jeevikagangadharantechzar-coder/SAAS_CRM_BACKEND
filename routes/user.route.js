@@ -52,6 +52,11 @@ router.patch("/device-requests/:id/reject", protect, adminCreateOnly, checkPlanF
 router.get("/me", protect, indexControllers.usersController.getMe);
 router.post("/dismiss-plan-update", protect, indexControllers.usersController.dismissPlanUpdate);
 
+// The logged-in manager's team members ([] for non-managers).
+router.get("/my-team", protect, indexControllers.usersController.getMyTeam);
+// Managers' dashboard card: team members + leads/deals attached from outside the team.
+router.get("/my-team-summary", protect, indexControllers.usersController.getMyTeamSummary);
+
 // Full user list — used by the Users & Roles management page, but also by
 // many unrelated features (Assign To dropdowns, Trash/Tasks/Targets/Proposal
 // filters, Reports, Schedule's "view as user" filter, etc.) that have no

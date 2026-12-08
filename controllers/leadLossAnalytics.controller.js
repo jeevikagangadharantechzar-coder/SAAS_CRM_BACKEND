@@ -1,5 +1,6 @@
 import { getTenantModels } from "../models/tenant/index.js";
 import LeadLegacy from "../models/leads.model.js";
+import { isManagerRequest, scopeFilter } from "../services/team.service.js";
 
 const getModels = (req) =>
   req.tenantDB
@@ -9,11 +10,13 @@ const getModels = (req) =>
 export default {
   getLeadLossAnalytics: async (req, res) => {
     try {
-      if (req.user.role?.name !== "Admin" && req.user.role?.name !== "Sales") {
+      if (req.user.role?.name !== "Admin" && req.user.role?.name !== "Sales" && !isManagerRequest(req)) {
         return res.status(403).json({ message: "Access denied" });
       }
 
       const { Lead } = getModels(req);
+      // Admin: everyone; team manager: their team; sales: own leads.
+      const ownerScope = await scopeFilter(req, "assignTo");
       const { startDate, endDate, year, month } = req.query;
 
       const query = {
@@ -36,9 +39,7 @@ export default {
       }
 
       // If user is sales, only show their leads
-      if (req.user.role?.name !== "Admin") {
-        query.assignTo = req.user._id;
-      }
+      Object.assign(query, ownerScope);
 
       const leads = await Lead.find(query)
         .populate("assignTo", "firstName lastName email")
@@ -56,9 +57,7 @@ export default {
         const end = new Date(year, month ? parseInt(month) : 12, 0, 23, 59, 59, 999);
         totalQuery.createdAt = { $gte: start, $lte: end };
       }
-      if (req.user.role?.name !== "Admin") {
-        totalQuery.assignTo = req.user._id;
-      }
+      Object.assign(totalQuery, ownerScope);
       const totalLeads = await Lead.countDocuments(totalQuery);
 
       // Query for total Junk leads
@@ -72,9 +71,7 @@ export default {
         const end = new Date(year, month ? parseInt(month) : 12, 0, 23, 59, 59, 999);
         junkQuery.updatedAt = { $gte: start, $lte: end };
       }
-      if (req.user.role?.name !== "Admin") {
-        junkQuery.assignTo = req.user._id;
-      }
+      Object.assign(junkQuery, ownerScope);
       const totalJunk = await Lead.countDocuments(junkQuery);
 
       // Calculate pre-defined KPIs

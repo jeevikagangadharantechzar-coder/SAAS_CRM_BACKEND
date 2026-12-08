@@ -6,6 +6,14 @@
 import { notifyUser } from "../realtime/socket.js";
 import { notifyTargetUser } from "../realtime/targetSocket.js";
 import { getLinkage } from "./linkageService.js";
+import { actorTitle } from "./team.service.js";
+
+// "Admin Priya" / "Sales Manager Ravi" — who made the change, with their role,
+// for notification titles (team managers make the same changes the Admin does).
+async function loadActorTitle(User, actorId) {
+  const actor = await User.findById(actorId).select("firstName lastName role").populate("role", "name");
+  return { adminName: actor ? `${actor.firstName || ""} ${actor.lastName || ""}`.trim() : "Admin", by: actor ? actorTitle(actor) : "Admin" };
+}
 
 // Persist a notification in the DB and emit it live via socket.
 export async function createNotification(Notification, { userId, title, message, type, meta }) {
@@ -268,8 +276,7 @@ export async function notifyDealStageChangedByAdmin(models, { deal, stage, previ
   if (!Notification || !assigneeId) return;
   if (String(actorId) === assigneeId) return; // sales moved their own deal — no notification needed
 
-  const actor = await User.findById(actorId).select("firstName lastName");
-  const adminName = actor ? `${actor.firstName || ""} ${actor.lastName || ""}`.trim() : "Admin";
+  const { adminName, by } = await loadActorTitle(User, actorId);
 
   // Route by actual linkage — a deal linked only to a Target must never
   // surface a "task"-typed notification in Task Management (and vice versa).
@@ -280,8 +287,8 @@ export async function notifyDealStageChangedByAdmin(models, { deal, stage, previ
   if (isTaskLinked || !isTargetLinked) {
     await createNotification(Notification, {
       userId: assigneeId,
-      title: `Deal Stage Updated by Admin ${adminName}`,
-      message: `Admin ${adminName} moved your deal "${deal.dealName}" from "${previousStage}" to "${stage}" stage.`,
+      title: `Deal Stage Updated by ${by}`,
+      message: `${by} movedyour deal "${deal.dealName}" from "${previousStage}" to "${stage}" stage.`,
       type: "task",
       meta: { taskDealStageUpdated: true, dealId: String(deal._id), dealName: deal.dealName, stage, previousStage, adminName },
     });
@@ -289,8 +296,8 @@ export async function notifyDealStageChangedByAdmin(models, { deal, stage, previ
   if (isTargetLinked) {
     await createNotification(Notification, {
       userId: assigneeId,
-      title: `Deal Stage Updated by Admin ${adminName}`,
-      message: `Admin ${adminName} moved your target-linked deal "${deal.dealName}" from "${previousStage}" to "${stage}" stage.`,
+      title: `Deal Stage Updated by ${by}`,
+      message: `${by} movedyour target-linked deal "${deal.dealName}" from "${previousStage}" to "${stage}" stage.`,
       type: "target",
       meta: { targetDealStageUpdated: true, dealId: String(deal._id), dealName: deal.dealName, stage, previousStage, adminName },
     });
@@ -307,16 +314,15 @@ export async function notifyLeadStatusChangedByAdmin(models, { lead, status, pre
   if (!Notification || !assigneeId) return;
   if (String(actorId) === assigneeId) return;
 
-  const actor = await User.findById(actorId).select("firstName lastName");
-  const adminName = actor ? `${actor.firstName || ""} ${actor.lastName || ""}`.trim() : "Admin";
+  const { adminName, by } = await loadActorTitle(User, actorId);
 
   const { isTaskLinked, isTargetLinked } = await getLinkage(models, { leadId: lead._id });
 
   if (isTaskLinked || !isTargetLinked) {
     await createNotification(Notification, {
       userId: assigneeId,
-      title: `Lead Status Updated by Admin ${adminName}`,
-      message: `Admin ${adminName} moved your lead "${lead.leadName}" from "${previousStatus}" to "${status}" status.`,
+      title: `Lead Status Updated by ${by}`,
+      message: `${by} movedyour lead "${lead.leadName}" from "${previousStatus}" to "${status}" status.`,
       type: "task",
       meta: { leadStatusChanged: true, leadId: String(lead._id), leadName: lead.leadName, status, previousStatus, adminName },
     });
@@ -324,8 +330,8 @@ export async function notifyLeadStatusChangedByAdmin(models, { lead, status, pre
   if (isTargetLinked) {
     await createNotification(Notification, {
       userId: assigneeId,
-      title: `Lead Status Updated by Admin ${adminName}`,
-      message: `Admin ${adminName} moved your target-linked lead "${lead.leadName}" from "${previousStatus}" to "${status}" status.`,
+      title: `Lead Status Updated by ${by}`,
+      message: `${by} movedyour target-linked lead "${lead.leadName}" from "${previousStatus}" to "${status}" status.`,
       type: "target",
       meta: { targetLeadStatusChanged: true, leadId: String(lead._id), leadName: lead.leadName, status, previousStatus, adminName },
     });
@@ -342,16 +348,15 @@ export async function notifyLeadConvertedByAdmin(models, { lead, deal, actorId }
   if (!Notification || !assigneeId) return;
   if (String(actorId) === assigneeId) return; // sales converted their own lead — no notification needed
 
-  const actor = await User.findById(actorId).select("firstName lastName");
-  const adminName = actor ? `${actor.firstName || ""} ${actor.lastName || ""}`.trim() : "Admin";
+  const { adminName, by } = await loadActorTitle(User, actorId);
 
   const { isTaskLinked, isTargetLinked } = await getLinkage(models, { leadId: lead._id });
 
   if (isTaskLinked || !isTargetLinked) {
     await createNotification(Notification, {
       userId: assigneeId,
-      title: `Lead Converted to Deal by Admin ${adminName}`,
-      message: `Admin ${adminName} converted your lead "${lead.leadName}" into a deal — it now starts at the Qualification stage.`,
+      title: `Lead Converted to Deal by ${by}`,
+      message: `${by} convertedyour lead "${lead.leadName}" into a deal — it now starts at the Qualification stage.`,
       type: "task",
       meta: { leadConverted: true, leadId: String(lead._id), dealId: String(deal._id), dealName: deal.dealName, adminName },
     });
@@ -359,8 +364,8 @@ export async function notifyLeadConvertedByAdmin(models, { lead, deal, actorId }
   if (isTargetLinked) {
     await createNotification(Notification, {
       userId: assigneeId,
-      title: `Lead Converted to Deal by Admin ${adminName}`,
-      message: `Admin ${adminName} converted your target-linked lead "${lead.leadName}" into a deal — it now starts at the Qualification stage.`,
+      title: `Lead Converted to Deal by ${by}`,
+      message: `${by} convertedyour target-linked lead "${lead.leadName}" into a deal — it now starts at the Qualification stage.`,
       type: "target",
       meta: { targetLeadConverted: true, leadId: String(lead._id), dealId: String(deal._id), dealName: deal.dealName, adminName },
     });
@@ -384,8 +389,9 @@ export async function notifyLeadOrDealEdited(models, { itemType, item, actorId, 
 
   await createNotification(Notification, {
     userId: assigneeId,
-    title: `${label === "lead" ? "Lead" : "Deal"} Updated by Admin ${adminName}`,
-    message: `Admin ${adminName} updated the details of your ${label} "${itemName}".`,
+    // adminName is the actor's title from the caller ("Admin Priya" / "Sales Manager Ravi").
+    title: `${label === "lead" ? "Lead" : "Deal"} Updated by ${adminName}`,
+    message: `${adminName} updated the details of your ${label} "${itemName}".`,
     type: "task",
     meta: { leadOrDealEdited: true, itemType, itemId: String(item._id), itemName, adminName },
   });
@@ -422,6 +428,31 @@ export async function notifyLeadOrDealAssigned(models, { itemType, item, actorId
   });
 }
 
+// Called when the Admin attaches a team manager to one lead/deal (the
+// record's `manager` field) — tells that manager they can now see and work
+// on it. Safe to call with no manager / the actor themselves (no-op).
+export async function notifyRecordManagerAttached(models, { itemType, item, managerId, actorId }) {
+  const { Notification, User } = models;
+  if (!Notification || !managerId || String(managerId) === String(actorId)) return;
+
+  const { by } = await loadActorTitle(User, actorId);
+  const itemName = itemType === "lead" ? item.leadName : (item.dealName || item.dealTitle);
+  const label = itemType === "lead" ? "Lead" : "Deal";
+  const assignee = item.assignTo || item.assignedTo;
+  const assigneeName = assignee?.firstName ? `${assignee.firstName} ${assignee.lastName || ""}`.trim() : null;
+
+  await createNotification(Notification, {
+    userId: String(managerId),
+    title: `${label} Added for You to Manage`,
+    message: `${by} added you as the manager of the ${label.toLowerCase()} "${itemName}"${assigneeName ? ` (assigned to ${assigneeName})` : ""}.`,
+    type: "task",
+    meta: {
+      recordManagerAttached: true, itemType, itemId: String(item._id), itemName,
+      ...(itemType === "lead" ? { leadId: String(item._id), leadName: itemName } : { dealId: String(item._id), dealName: itemName }),
+    },
+  });
+}
+
 // Called when a deal moves to "Closed Won" (from deals.controller's updateStage
 // and updateDeal). The task and its full progress card/journey stay visible
 // on the assignee's own My Tasks list regardless of who closed the deal —
@@ -454,12 +485,11 @@ export async function notifyDealClosedWonAndArchiveTask(models, { deal, actorId,
       meta: { dealClosedWon: true, dealCompletedBySelf: true, dealId: String(deal._id), dealName: deal.dealName },
     });
   } else if (isAdminActor) {
-    const actor = await User.findById(actorId).select("firstName lastName");
-    const adminName = actor ? `${actor.firstName || ""} ${actor.lastName || ""}`.trim() : "Admin";
+    const { adminName, by } = await loadActorTitle(User, actorId);
     await createNotification(Notification, {
       userId: assigneeId,
-      title: "Deal Completed by Admin",
-      message: `Admin ${adminName} closed your deal "${deal.dealName}" as Won.`,
+      title: by.startsWith("Admin") ? "Deal Completed by Admin" : `Deal Completed by ${by}`,
+      message: `${by} closed your deal "${deal.dealName}" as Won.`,
       type: "task",
       meta: { dealClosedWon: true, dealCompletedByAdmin: true, dealId: String(deal._id), dealName: deal.dealName, adminName },
     });

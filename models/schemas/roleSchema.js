@@ -54,6 +54,12 @@ const permissionsSchema = new mongoose.Schema(
     assets_manage_categories: { type: Boolean, default: false },
     products_services:        { type: Boolean, default: true },
     manage_catalog_categories:{ type: Boolean, default: false },
+    // Team Manager — users with this role supervise the users who "report
+    // to" them (userSchema.reportsTo): they see and work on their team's
+    // leads/deals instead of having their own. A permission, not a fixed role
+    // name, so "Sales Manager", "Finance Manager", ... all work the same way.
+    // See services/team.service.js.
+    team_manager:             { type: Boolean, default: false },
   },
   { _id: false }
 );

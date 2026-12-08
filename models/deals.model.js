@@ -12,10 +12,17 @@ const dealSchema = new mongoose.Schema({
     type: String, 
     required: true 
   },
-  assignedTo: { 
-    type: mongoose.Schema.Types.ObjectId, 
-    ref: "User" 
+  assignedTo: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: "User"
   },
+  // Admin-attached team manager for this one deal (see schemas/dealSchema.js).
+  manager: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null, index: true },
+  managerHistory: [{
+    manager:   { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    changedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+    changedAt: { type: Date, default: Date.now },
+  }],
   value: { 
     type: String, 
     required: true 

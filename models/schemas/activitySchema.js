@@ -38,6 +38,13 @@ const activitySchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
     },
+    // Who created it (sales person, their manager or the Admin). Null on
+    // activities created before this field existed.
+    createdBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
     reminderSent:   { type: Boolean, default: false },
     lastReminderAt: { type: Date, default: null },
   },

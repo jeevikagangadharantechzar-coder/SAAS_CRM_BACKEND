@@ -31,6 +31,12 @@ const userSchema = new mongoose.Schema(
       default: "Active",
     },
 
+    // The user's manager (a user whose role has the `team_manager`
+    // permission). One manager per user, one level only: Admins and managers
+    // never report to anyone. Set by the Admin in Users & Roles — see
+    // services/team.service.js.
+    reportsTo: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null, index: true },
+
     gender: {
       type: String,
       enum: ["Male", "Female", "Other"],

@@ -32,6 +32,9 @@ const userSchema = new mongoose.Schema(
       default: "Active",
     },
 
+    // The user's manager — see models/schemas/userSchema.js.
+    reportsTo: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null, index: true },
+
     gender: {
       type: String,
       enum: ["Male", "Female", "Other"],

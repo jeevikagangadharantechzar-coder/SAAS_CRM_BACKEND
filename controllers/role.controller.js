@@ -1,8 +1,12 @@
 import { getTenantModels } from "../models/tenant/index.js";
 import RoleLegacy from "../models/role.model.js";
+import UserLegacy from "../models/user.model.js";
+import { isAdminRole, isManagerRole, releaseTeams } from "../services/team.service.js";
 
 const getRole = (req) =>
   req.tenantDB ? getTenantModels(req.tenantDB).Role : RoleLegacy;
+const getUser = (req) =>
+  req.tenantDB ? getTenantModels(req.tenantDB).User : UserLegacy;
 
 const roleController = {
   createRole: async (req, res) => {
@@ -58,11 +62,30 @@ const roleController = {
       const role = await Role.findById(id);
       if (!role) return res.status(404).json({ message: "Role not found" });
 
+      const wasManager = isManagerRole(role);
+
       if (name) role.name = name.trim();
       if (description) role.description = description;
       if (permissions) role.permissions = { ...role.permissions.toObject(), ...permissions };
+      // The Admin role is never a "team manager" — Admin already sees everything.
+      if (isAdminRole(role) && role.permissions?.team_manager) role.permissions.team_manager = false;
 
       const updatedRole = await role.save();
+
+      // Keep teams consistent when the Team Manager switch flips:
+      //   ON  → this role's users become managers, who never report to anyone
+      //   OFF → their team members are released (no manager)
+      const isManager = isManagerRole(updatedRole);
+      if (isManager !== wasManager) {
+        const User = getUser(req);
+        if (isManager) {
+          await User.updateMany({ role: updatedRole._id, reportsTo: { $ne: null } }, { $set: { reportsTo: null } });
+        } else {
+          const ids = (await User.find({ role: updatedRole._id }).select("_id").lean()).map((u) => u._id);
+          await releaseTeams(User, ids);
+        }
+      }
+
       res.status(200).json(updatedRole);
     } catch (err) {
       console.error("Error updating role:", err);

@@ -16,11 +16,29 @@ import {
   notifyLeadOrDealAssigned,
   notifyDealClosedWonAndArchiveTask,
   notifyDealStageChangedByAdmin,
+  notifyRecordManagerAttached,
 } from "../services/taskNotificationService.js";
 import { hasRolePermission } from "../middlewares/auth.middleware.js";
 import { handleReassignmentOptions } from "../services/taskReassignmentService.js";
 import { propagateClientDetails } from "../services/dealContactSync.service.js";
 import { createAssignmentRotator, buildUserMatcher, isUserActive } from "../services/leadAssignment.js";
+import {
+  isManagerRequest,
+  scopeFilter,
+  restrictFieldToVisible,
+  canActOnRecord,
+  isAssignableTeamMember,
+  actorTitle,
+  resolveRecordManager,
+} from "../services/team.service.js";
+
+// Deals the logged-in user may see: everything with "View All Deals" (Admin
+// included), a manager's team, otherwise only their own.
+const dealScope = async (req) =>
+  hasRolePermission(req, "deals_view_all") ? {} : scopeFilter(req, "assignedTo");
+
+// Admin, or a team manager acting on their team (managers act like the Admin).
+const isAdminOrManager = (req) => req.user.role?.name === "Admin" || isManagerRequest(req);
 
 // Legacy fallbacks
 import DealLegacy         from "../models/deals.model.js";
@@ -260,6 +278,9 @@ export default {
         leadId: lead._id,
         dealName: lead.leadName,
         assignedTo: lead.assignTo?._id,
+        // The lead's attached manager keeps access to the deal it becomes.
+        manager: lead.manager || null,
+        ...(lead.manager && { managerHistory: [{ manager: lead.manager, changedBy: req.user._id, changedAt: new Date() }] }),
         stage: "Qualification",
         value: "0",
         destination: lead.destination || "",
@@ -268,7 +289,7 @@ export default {
       });
       await deal.save();
 
-      if (req.user.role?.name === "Admin") {
+      if (isAdminOrManager(req)) {
         notifyLeadConvertedByAdmin(models, { lead, deal, actorId: req.user._id }).catch((err) => console.error("notifyLeadConvertedByAdmin error:", err));
       }
 
@@ -293,6 +314,19 @@ export default {
 
       if (!dealName || !phoneNumber || !companyName)
         return res.status(400).json({ message: "dealName, phoneNumber & companyName are required" });
+
+      // Team managers have no deals of their own — the deal must go to one of
+      // their (active) team members.
+      if (isManagerRequest(req) && (!assignTo || !(await isAssignableTeamMember(req, assignTo))))
+        return res.status(400).json({ message: "Please assign this deal to one of your active team members" });
+
+      // Deal manager (a team manager attached to just this deal) — Admin only.
+      let dealManager = null;
+      if (req.user.role?.name === "Admin") {
+        const picked = await resolveRecordManager(models.User || req.user.constructor, req.body.manager);
+        if (picked.error) return res.status(400).json({ message: picked.error });
+        dealManager = picked.value || null;
+      }
 
       let parsedCustomFields = [];
       if (customFields) {
@@ -328,6 +362,8 @@ export default {
         // assignee (empty = the Admin keeps it), a Sales-type creator's form
         // sends themselves.
         assignedTo: assignTo || req.user._id,
+        manager: dealManager,
+        ...(dealManager && { managerHistory: [{ manager: dealManager, changedBy: req.user._id, changedAt: new Date() }] }),
         value: formattedValue,
         currency: currency || "INR",
         stage: dealStage,
@@ -372,15 +408,21 @@ export default {
       });
       await deal.save();
 
-      if (assignTo && req.user.role?.name === "Admin" && String(assignTo) !== String(req.user._id)) {
+      if (dealManager) {
+        notifyRecordManagerAttached(models, { itemType: "deal", item: deal, managerId: dealManager, actorId: req.user._id })
+          .catch((err) => console.error("Deal manager notification error:", err));
+      }
+
+      if (assignTo && isAdminOrManager(req) && String(assignTo) !== String(req.user._id)) {
         const adminName = `${req.user.firstName || ""} ${req.user.lastName || ""}`.trim() || "Admin";
+        const byTitle = actorTitle(req.user);
         Notification.create({
           userId: assignTo,
           createdBy: req.user._id,
           type: "task",
-          title: `New Deal Assigned by Admin ${adminName}`,
-          message: `Admin ${adminName} assigned you a new deal: "${deal.dealName}"`,
-          text: `Admin ${adminName} assigned you a new deal: "${deal.dealName}"`,
+          title: `New Deal Assigned by ${byTitle}`,
+          message: `${byTitle} assigned you a new deal: "${deal.dealName}"`,
+          text: `${byTitle} assigned you a new deal: "${deal.dealName}"`,
           referenceId: String(deal._id),
           meta: { dealAssigned: true, dealId: String(deal._id), dealName: deal.dealName, adminName },
           expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
@@ -404,8 +446,7 @@ export default {
     try {
       const { Deal, Task, Target } = getModels(req);
       const isAdmin = req.user.role.name === "Admin";
-      let query = {};
-      if (!hasRolePermission(req, "deals_view_all")) query.assignedTo = req.user._id;
+      let query = { ...(await dealScope(req)) };
 
       // Rejected deals always live on the dedicated Reject Deals page instead —
       // never in the main list, for anyone (including Admin). Closed Won deals
@@ -450,6 +491,9 @@ export default {
           const userIds = users.map((u) => u._id);
           query.assignedTo = { $in: userIds };
         }
+        // Never widen past what this user may see (own / team).
+        if (!hasRolePermission(req, "deals_view_all") && !(await restrictFieldToVisible(req, query, "assignedTo")))
+          query.assignedTo = { $in: [] };
       }
 
       if (hasAttachments === "true") {
@@ -484,6 +528,7 @@ export default {
 
       const deals = await Deal.find(query)
         .populate("assignedTo", "firstName lastName email")
+        .populate("manager", "firstName lastName email")
         .populate("rejectedBy", "firstName lastName")
         .populate({ path: "wonBy", select: "firstName lastName role", populate: { path: "role", select: "name" } })
         .populate({ path: "convertedBy", select: "firstName lastName role", populate: { path: "role", select: "name" } })
@@ -534,6 +579,7 @@ export default {
       const { Deal } = getModels(req);
       const deal = await Deal.findById(req.params.id)
         .populate("assignedTo", "firstName lastName email")
+        .populate("manager", "firstName lastName email")
         .populate("notesUpdatedBy", "firstName lastName")
         .populate("followUpHistory.changedBy", "firstName lastName email")
         .populate({ path: "leadId", populate: { path: "assignTo", select: "firstName lastName email" } })
@@ -541,7 +587,7 @@ export default {
         .populate("items.category", "name color icon");
 
       if (!deal) return res.status(404).json({ message: "Deal not found" });
-      if (!hasRolePermission(req, "deals_view_all") && deal.assignedTo && deal.assignedTo._id.toString() !== req.user._id.toString())
+      if (!hasRolePermission(req, "deals_view_all") && deal.assignedTo && !(await canActOnRecord(req, deal.assignedTo, deal.manager)))
         return res.status(403).json({ message: "Access denied: You can only view deals assigned to you" });
 
       res.status(200).json(deal);
@@ -557,7 +603,7 @@ export default {
 
       const deal = await Deal.findById(req.params.id).populate("assignedTo", "email");
       if (!deal) return res.status(404).json({ message: "Deal not found" });
-      if (req.user.role.name !== "Admin" && deal.assignedTo._id.toString() !== req.user._id.toString())
+      if (!(await canActOnRecord(req, deal.assignedTo, deal.manager)))
         return res.status(403).json({ message: "Access denied: You can only update deals assigned to you" });
 
       // Closed Won deals keep their stage; only their other details are editable.
@@ -587,7 +633,7 @@ export default {
 
       await deal.save();
 
-      const isAdmin = req.user.role.name === "Admin";
+      const isAdmin = isAdminOrManager(req);
 
       if (stage === "Closed Won" && previousStage !== "Closed Won" && deal.companyName?.trim())
         clientLTVController.calculateClientCLV(deal.companyName).catch(err => console.error("Background CLV recalculation error:", err));
@@ -650,8 +696,27 @@ export default {
 
       const deal = await Deal.findById(req.params.id).populate("assignedTo");
       if (!deal) return res.status(404).json({ message: "Deal not found" });
-      if (req.user.role.name !== "Admin" && deal.assignedTo?._id.toString() !== req.user._id.toString())
+      if (!(await canActOnRecord(req, deal.assignedTo, deal.manager)))
         return res.status(403).json({ message: "Access denied" });
+
+      // Team managers reassign only their own team's deals, and only within
+      // their team. A manager the Admin attached to just this deal works on
+      // it but can't hand it to someone else.
+      if (isManagerRequest(req) && assignTo && String(assignTo) !== String(deal.assignedTo?._id || deal.assignedTo || "")) {
+        if (!(await canActOnRecord(req, deal.assignedTo)))
+          return res.status(403).json({ message: "Only the Admin can reassign this deal" });
+        if (!(await isAssignableTeamMember(req, assignTo)))
+          return res.status(400).json({ message: "You can only assign deals to your active team members" });
+      }
+
+      // Deal manager (team manager attached to just this deal) — Admin only;
+      // anyone else sending the field is ignored.
+      let newDealManager;           // undefined = unchanged
+      if (req.user.role?.name === "Admin" && req.body.manager !== undefined) {
+        const picked = await resolveRecordManager(getModels(req).User || req.user.constructor, req.body.manager);
+        if (picked.error) return res.status(400).json({ message: picked.error });
+        if (String(picked.value || "") !== String(deal.manager || "")) newDealManager = picked.value || null;
+      }
 
       const allowedStages = ["Qualification","Proposal Sent-Negotiation","Invoice Sent","Closed Won","Closed Lost"];
       if (stage && !allowedStages.includes(stage)) return res.status(400).json({ message: "Invalid stage" });
@@ -724,6 +789,10 @@ export default {
             }, req.user._id
           );
         }
+      }
+      if (newDealManager !== undefined) {
+        updateFields.manager = newDealManager;
+        pushFields.managerHistory = { manager: newDealManager, changedBy: req.user._id, changedAt: new Date() };
       }
       if (discountGiven !== undefined) {
         updateFields.discountGiven = Number(discountGiven) || 0;
@@ -799,8 +868,14 @@ export default {
 
       const updatedDeal = await Deal.findByIdAndUpdate(req.params.id, updateFields, { new: true })
         .populate("assignedTo", "firstName lastName email")
+        .populate("manager", "firstName lastName email")
         .populate("notesUpdatedBy", "firstName lastName")
         .populate("followUpHistory.changedBy", "firstName lastName email");
+
+      if (newDealManager) {
+        notifyRecordManagerAttached(getModels(req), { itemType: "deal", item: updatedDeal, managerId: newDealManager, actorId: req.user._id })
+          .catch((err) => console.error("Deal manager notification error:", err));
+      }
 
       try {
         // Deal is the source of truth: push changed contact details to its invoices & proposals
@@ -831,13 +906,13 @@ export default {
         clientLTVController.calculateClientCLV(updatedDeal.companyName).catch(err => console.error("Background CLV recalculation error:", err));
 
       if (stage === "Closed Won" && deal.stage !== "Closed Won") {
-        notifyDealClosedWonAndArchiveTask(getModels(req), { deal: updatedDeal, actorId: req.user._id, isAdminActor: req.user.role.name === "Admin" })
+        notifyDealClosedWonAndArchiveTask(getModels(req), { deal: updatedDeal, actorId: req.user._id, isAdminActor: isAdminOrManager(req) })
           .catch(err => console.error("notifyDealClosedWonAndArchiveTask error:", err));
         sendClosedWonEmail(req, updatedDeal).catch(err => console.error("sendClosedWonEmail error:", err));
       }
 
       // Admin edited general details (not just stage/follow-up) — notify the assignee
-      if (req.user.role.name === "Admin") {
+      if (isAdminOrManager(req)) {
         const coreEditPairs = [
           [dealName, deal.dealName], [phoneNumber, deal.phoneNumber], [email, deal.email],
           [companyName, deal.companyName], [industry, deal.industry], [requirement, deal.requirement],
@@ -845,8 +920,7 @@ export default {
         ];
         const hasCoreEdit = coreEditPairs.some(([next, prev]) => next !== undefined && String(next) !== String(prev || ""));
         if (hasCoreEdit) {
-          const adminName = `${req.user.firstName || ""} ${req.user.lastName || ""}`.trim() || "Admin";
-          notifyLeadOrDealEdited(getModels(req), { itemType: "deal", item: updatedDeal, actorId: req.user._id, adminName })
+          notifyLeadOrDealEdited(getModels(req), { itemType: "deal", item: updatedDeal, actorId: req.user._id, adminName: actorTitle(req.user) })
             .catch(err => console.error("notifyLeadOrDealEdited error:", err));
         }
       }
@@ -891,7 +965,7 @@ export default {
       const { outcome, notes } = req.body;
       const deal = await Deal.findById(id);
       if (!deal) return res.status(404).json({ message: "Deal not found" });
-      if (req.user.role.name !== "Admin" && deal.assignedTo?.toString() !== req.user._id.toString())
+      if (!(await canActOnRecord(req, deal.assignedTo, deal.manager)))
         return res.status(403).json({ message: "Access denied" });
       if (!deal.followUpDate) return res.status(400).json({ message: "No active follow-up to complete" });
 
@@ -918,8 +992,7 @@ export default {
       const deal = await Deal.findById(id).populate("assignedTo");
       if (!deal) return res.status(404).json({ message: "Deal not found" });
 
-      const assignedToId = deal.assignedTo?._id?.toString() || deal.assignedTo?.toString();
-      if (req.user.role.name !== "Admin" && assignedToId !== req.user._id.toString())
+      if (!(await canActOnRecord(req, deal.assignedTo, deal.manager)))
         return res.status(403).json({ message: "Access denied" });
       if (!followUpDate) return res.status(400).json({ message: "Follow-up date is required" });
 
@@ -985,10 +1058,9 @@ export default {
       const deal = await Deal.findById(id);
       
       if (!deal) return res.status(404).json({ message: "Deal not found" });
-      const assignedToId = deal.assignedTo?._id?.toString() || deal.assignedTo?.toString();
-      if (req.user.role.name !== "Admin" && assignedToId !== req.user._id.toString())
+      if (!(await canActOnRecord(req, deal.assignedTo, deal.manager)))
         return res.status(403).json({ message: "Access denied" });
-        
+
       if (!deal.followUpDate) return res.status(400).json({ message: "No active follow-up to edit" });
       if (!newTime) return res.status(400).json({ message: "New time is required" });
       if (!editReason || !editReason.trim()) return res.status(400).json({ message: "Edit reason is required" });
@@ -1074,7 +1146,9 @@ export default {
   // disappears from the sales person's own account entirely.
   rejectDeal: async (req, res) => {
     try {
-      if (req.user.role?.name !== "Admin") {
+      // Admin, or a team manager for their team (the route guard already
+      // checked the deal belongs to their team).
+      if (!isAdminOrManager(req)) {
         return res.status(403).json({ message: "Access denied: Admins only" });
       }
       const { Deal } = getModels(req);
@@ -1095,7 +1169,7 @@ export default {
       await deal.save();
 
       if (deal.assignedTo) {
-        const adminName = `${req.user.firstName || ""} ${req.user.lastName || ""}`.trim() || "Admin";
+        const adminName = actorTitle(req.user);
         const spId = String(deal.assignedTo._id || deal.assignedTo);
         notifyUser(spId, "deal_rejected", { dealId: deal._id, dealName: deal.dealName, reason: reason.trim() });
         await sendNotification(spId, `Deal "${deal.dealName}" was rejected by ${adminName}. Reason: ${reason.trim()}`, "deal",
@@ -1256,12 +1330,12 @@ export default {
   // filter, and paginate independently of the main Deals list.
   getRejectedDeals: async (req, res) => {
     try {
-      if (req.user.role?.name !== "Admin") {
+      if (!isAdminOrManager(req)) {
         return res.status(403).json({ message: "Access denied: Admins only" });
       }
       const { Deal, User } = getModels(req);
       const { search = "", clientType, assignee, startDate, endDate, page = 1, limit = 10 } = req.query;
-      const query = { stage: "Rejected" };
+      const query = { stage: "Rejected", ...(await scopeFilter(req, "assignedTo")) };
 
       if (search?.trim()) {
         query.$or = [
@@ -1290,6 +1364,8 @@ export default {
             return res.status(200).json({ deals: [], totalDeals: 0, totalPages: 0, currentPage: Number(page) });
           query.assignedTo = { $in: userIds };
         }
+        if (!(await restrictFieldToVisible(req, query, "assignedTo")))
+          return res.status(200).json({ deals: [], totalDeals: 0, totalPages: 0, currentPage: Number(page) });
       }
 
       if (startDate || endDate) {
@@ -1340,8 +1416,7 @@ export default {
   pendingDeals: async (req, res) => {
     try {
       const { Deal } = getModels(req);
-      let query = { stage: { $nin: ["Closed Won", "Closed Lost"] } };
-      if (!hasRolePermission(req, "deals_view_all")) query.assignedTo = req.user._id;
+      let query = { stage: { $nin: ["Closed Won", "Closed Lost"] }, ...(await dealScope(req)) };
       const deals = await Deal.find(query).populate("assignedTo", "firstName lastName email").sort({ createdAt: -1 }).limit(10);
       res.status(200).json(deals);
     } catch (error) { console.error("Pending deals error:", error); res.status(500).json({ message: "Server error" }); }
@@ -1355,7 +1430,7 @@ export default {
       const { followUpDate, followUpComment } = req.body;
       const deal = await Deal.findById(id).populate("assignedTo");
       if (!deal) return res.status(404).json({ message: "Deal not found" });
-      if (req.user.role.name !== "Admin" && deal.assignedTo?._id.toString() !== req.user._id.toString())
+      if (!(await canActOnRecord(req, deal.assignedTo, deal.manager)))
         return res.status(403).json({ message: "Access denied" });
 
       const oldDate = deal.followUpDate;
@@ -1401,8 +1476,7 @@ export default {
       // deals, so flagging a duplicate they have no way to see or act on
       // would just be a confusing, unexplained warning — and would leak
       // the existence of another rep's deal they otherwise can't view.
-      const isAdmin = req.user.role?.name === "Admin";
-      const scope = isAdmin ? {} : { assignedTo: req.user._id };
+      const scope = await scopeFilter(req, "assignedTo");
 
       if (email && email.trim()) {
         const escaped = email.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1432,11 +1506,10 @@ export default {
   exportDeals: async (req, res) => {
     try {
       const { Deal } = getModels(req);
-      const query = {};
       const viewAll = hasRolePermission(req, "deals_view_all");
-      if (!viewAll) query.assignedTo = req.user._id;
+      const query = { ...(await dealScope(req)) };
 
-      const hiddenStages = !viewAll ? ["Rejected", "Closed Won"] : ["Rejected"];
+      const hiddenStages = !viewAll && !isManagerRequest(req) ? ["Rejected", "Closed Won"] : ["Rejected"];
       query.stage = { $nin: hiddenStages };
 
       // Optional date range filter (by createdAt) — omit either/both to
@@ -1518,7 +1591,22 @@ export default {
 
       let matchUser = () => null;
       let rotator = null;
-      if (isAdminImporter) {
+      // Team managers import for their team: file matches limited to active
+      // team members, everything else round robin across the active team.
+      const isManagerImporter = isManagerRequest(req);
+      if (isManagerImporter) {
+        const team = await User.find({ reportsTo: req.user._id })
+          .select("_id email firstName lastName status")
+          .sort({ firstName: 1, lastName: 1, _id: 1 })
+          .lean();
+        const activeTeam = team.filter(isUserActive);
+        if (!activeTeam.length) {
+          return res.status(400).json({ success: false, message: "You have no active team members to assign these deals to" });
+        }
+        if (assignMode === "file") matchUser = buildUserMatcher(activeTeam);
+        let idx = -1;
+        rotator = { next: () => activeTeam[(idx = (idx + 1) % activeTeam.length)]._id, commit: async () => {} };
+      } else if (isAdminImporter) {
         if (assignMode === "file") {
           const users = await User.find({}).select("_id email firstName lastName status").lean();
           matchUser = buildUserMatcher(users);
@@ -1545,7 +1633,7 @@ export default {
         }
 
         let assignedTo = null;
-        if (isAdminImporter) {
+        if (isAdminImporter || isManagerImporter) {
           if (assignMode === "file") {
             const matched = matchUser(row.assignedTo);
             if (matched && isUserActive(matched)) {
@@ -1618,7 +1706,7 @@ export default {
       // Save where the rotation stopped so the next import continues from there.
       if (rotator) await rotator.commit();
 
-      res.status(200).json({ success: true, ...results, ...(isAdminImporter && { assignment: assignStats }) });
+      res.status(200).json({ success: true, ...results, ...((isAdminImporter || isManagerImporter) && { assignment: assignStats }) });
     } catch (error) {
       console.error("Error bulk-importing deals:", error);
       res.status(500).json({ success: false, message: error.message });

@@ -1,5 +1,6 @@
 import { getTenantModels } from "../models/tenant/index.js";
 import { getTenantPlanFeatures, isFeatureEnabled } from "../utils/planFeatures.js";
+import { isManagerRequest, getRequestVisibleIds } from "../services/team.service.js";
 
 // Legacy (non-tenant) fallbacks — Task/Target/Meeting were built tenant-only
 // from the start, so they simply aren't available on the legacy path (same
@@ -42,7 +43,28 @@ export default {
       // feed down to one salesperson's follow-ups instead of everyone's at
       // once. A Sales user can never widen or redirect this to someone
       // else's data; their own scoping below is untouched either way.
-      const scopeUserId = isAdmin ? (req.query.userId || null) : userId;
+      let scopeUserId = isAdmin ? (req.query.userId || null) : userId;
+
+      // Team managers see their team's calendar (and can narrow it to one
+      // member with ?userId=, same as the Admin's "view as user" filter).
+      // An { $in } works everywhere scopeUserId is used as a query value.
+      if (isManagerRequest(req)) {
+        const teamIds = (await getRequestVisibleIds(req)) || [userId];
+        const wanted = req.query.userId && teamIds.some((id) => String(id) === String(req.query.userId));
+        scopeUserId = wanted ? req.query.userId : { $in: teamIds };
+      }
+      // Lead/deal follow-ups: a manager viewing their whole calendar also gets
+      // the single leads/deals the Admin attached them to (record.manager).
+      const managerWide = isManagerRequest(req) && !!scopeUserId?.$in;
+      const ownerScope = (field) => {
+        if (!scopeUserId) return {};
+        if (!managerWide) return { [field]: scopeUserId };
+        return { $or: [{ [field]: scopeUserId }, { manager: userId }] };
+      };
+      const isInScope = (ownerId) =>
+        scopeUserId?.$in
+          ? scopeUserId.$in.some((id) => String(id) === String(ownerId))
+          : String(ownerId) === String(scopeUserId);
 
       // The whole /calendar route is already gated on schedule_view, but
       // that alone isn't enough — this endpoint aggregates data straight out
@@ -106,7 +128,7 @@ export default {
       if (isFeatureEnabled(planFeatures, ["deals_all", "deals_pipeline"])) {
         const dealQuery = {
           followUpDate: { $gte: rangeStart, $lte: rangeEnd },
-          ...(scopeUserId ? { assignedTo: scopeUserId } : {}),
+          ...ownerScope("assignedTo"),
         };
         const deals = await Deal.find(dealQuery).select("dealName followUpDate stage assignedTo");
         deals.forEach((d) => {
@@ -129,7 +151,7 @@ export default {
       if (isFeatureEnabled(planFeatures, "leads")) {
         const leadQuery = {
           followUpDate: { $gte: rangeStart, $lte: rangeEnd },
-          ...(scopeUserId ? { assignTo: scopeUserId } : {}),
+          ...ownerScope("assignTo"),
         };
         const leads = await Lead.find(leadQuery).select("leadName followUpDate status assignTo");
         leads.forEach((l) => {
@@ -186,7 +208,7 @@ export default {
           .populate("deal", "dealName assignedTo")
           .select("title followUpDate status deal");
         if (scopeUserId) {
-          proposals = proposals.filter((p) => String(p.deal?.assignedTo) === String(scopeUserId));
+          proposals = proposals.filter((p) => isInScope(p.deal?.assignedTo));
         }
         proposals.forEach((p) => {
           events.push({

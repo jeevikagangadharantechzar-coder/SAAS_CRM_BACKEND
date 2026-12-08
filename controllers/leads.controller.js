@@ -9,7 +9,7 @@ import {
   sendNotification,
   sendNotificationToAdmins,
 } from "../services/notificationService.js";
-import { notifyLeadOrDealEdited, notifyLeadStatusChangedByAdmin, notifyLeadConvertedByAdmin, notifyLeadOrDealAssigned } from "../services/taskNotificationService.js";
+import { notifyLeadOrDealEdited, notifyLeadStatusChangedByAdmin, notifyLeadConvertedByAdmin, notifyLeadOrDealAssigned, notifyRecordManagerAttached, createNotification } from "../services/taskNotificationService.js";
 import { handleReassignmentOptions } from "../services/taskReassignmentService.js";
 
 // Legacy fallbacks
@@ -35,6 +35,16 @@ const getModels = (req) => {
 };
 
 import { createAssignmentRotator, buildUserMatcher, isUserActive } from "../services/leadAssignment.js";
+import {
+  isManagerRequest,
+  scopeFilter,
+  restrictFieldToVisible,
+  isAssignableTeamMember,
+  actorTitle,
+  attachPersonRoles,
+  resolveRecordManager,
+  canActOnRecord,
+} from "../services/team.service.js";
 
 // Same shape as dealDetail.controller.js's activity-log helpers — kept
 // local here since Lead's activity log lives in this file rather than a
@@ -43,6 +53,13 @@ import { createAssignmentRotator, buildUserMatcher, isUserActive } from "../serv
 // structure than this one function warrants).
 const nameOf = (u) => (u ? `${u.firstName || ""} ${u.lastName || ""}`.trim() || "Unknown" : null);
 const asPerson = (u) => (u ? { id: u._id, name: nameOf(u) } : null);
+
+// Who wrote each follow-up note, with their role ("Ravi K · Sales Manager").
+const FOLLOWUP_NOTE_AUTHOR = {
+  path: "followUpNotes.createdBy",
+  select: "firstName lastName role",
+  populate: { path: "role", select: "name" },
+};
 
 // Standard MDN escape so a raw email/phone value can be dropped into a
 // case-insensitive RegExp for the duplicate check below without a stray
@@ -193,7 +210,13 @@ export default {
       // a Sales-type creator's form already sends themselves. An inactive
       // pick also falls back to the creator, so a lead never sits with
       // someone who can't work it.
-      if (!data.assignTo || data.assignTo === "") {
+      if (isManagerRequest(req)) {
+        // Team managers have no leads of their own — the lead must go to one
+        // of their (active) team members.
+        if (!data.assignTo || !(await isAssignableTeamMember(req, data.assignTo))) {
+          return res.status(400).json({ message: "Please assign this lead to one of your active team members" });
+        }
+      } else if (!data.assignTo || data.assignTo === "") {
         data.assignTo = req.user._id;
       } else {
         const assignedUser = await User.findById(data.assignTo).select("status").lean();
@@ -201,6 +224,17 @@ export default {
           data.assignTo = req.user._id;
         }
       }
+      // Lead manager (a team manager attached to just this lead) — Admin only.
+      delete data.managerHistory;
+      if (req.user?.role?.name === "Admin") {
+        const picked = await resolveRecordManager(User, data.manager);
+        if (picked.error) return res.status(400).json({ message: picked.error });
+        data.manager = picked.value || null;
+        if (data.manager) data.managerHistory = [{ manager: data.manager, changedBy: req.user._id, changedAt: new Date() }];
+      } else {
+        delete data.manager;
+      }
+
       if (!data.followUpDate || data.followUpDate === "") data.followUpDate = new Date();
       if (!data.status) data.status = "New";
       data.lastReminderAt = null;
@@ -209,15 +243,21 @@ export default {
       const lead      = new Lead(data);
       const savedLead = await lead.save();
 
-      if (data.assignTo && req.user?.role?.name === "Admin" && String(data.assignTo) !== String(req.user._id)) {
+      if (savedLead.manager) {
+        notifyRecordManagerAttached(getModels(req), { itemType: "lead", item: savedLead, managerId: savedLead.manager, actorId: req.user._id })
+          .catch((err) => console.error("Lead manager notification error:", err));
+      }
+
+      if (data.assignTo && (req.user?.role?.name === "Admin" || isManagerRequest(req)) && String(data.assignTo) !== String(req.user._id)) {
         const adminName = `${req.user.firstName || ""} ${req.user.lastName || ""}`.trim() || "Admin";
+        const byTitle = actorTitle(req.user);
         Notification.create({
           userId: data.assignTo,
           createdBy: req.user._id,
           type: "task",
-          title: `New Lead Assigned by Admin ${adminName}`,
-          message: `Admin ${adminName} assigned you a new lead: "${savedLead.leadName}"`,
-          text: `Admin ${adminName} assigned you a new lead: "${savedLead.leadName}"`,
+          title: `New Lead Assigned by ${byTitle}`,
+          message: `${byTitle} assigned you a new lead: "${savedLead.leadName}"`,
+          text: `${byTitle} assigned you a new lead: "${savedLead.leadName}"`,
           referenceId: String(savedLead._id),
           meta: { leadAssigned: true, leadId: String(savedLead._id), leadName: savedLead.leadName, adminName },
           expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
@@ -254,7 +294,7 @@ export default {
       const query = {};
       const andConditions = [];
 
-      if (req.user.role.name !== "Admin") query.assignTo = req.user._id;
+      Object.assign(query, await scopeFilter(req, "assignTo"));
 
       // Trashed leads never show in the main list for anyone.
       query.trash = { $ne: true };
@@ -310,7 +350,9 @@ export default {
         query.followUpDate = { $gte: startOfToday, $lt: startOfTomorrow };
       }
 
-      if (andConditions.length) query.$and = andConditions;
+      // Append — a manager's scope (team + leads they're attached to) already
+      // lives in query.$and and must not be replaced.
+      if (andConditions.length) query.$and = [...(query.$and || []), ...andConditions];
 
       if (assignee && assignee !== "") {
         if (/^[0-9a-fA-F]{24}$/.test(assignee)) {
@@ -328,12 +370,15 @@ export default {
             return res.status(200).json({ leads: [], totalLeads: 0, totalPages: 0, currentPage: Number(page) });
           query.assignTo = { $in: userIds };
         }
+        // Never widen past what this user may see (own / team).
+        if (!(await restrictFieldToVisible(req, query, "assignTo")))
+          return res.status(200).json({ leads: [], totalLeads: 0, totalPages: 0, currentPage: Number(page) });
       }
 
       // Converted leads stay visible here for Admin and Sales (own leads, via the
       // assignTo scoping above) — anyone else with list access doesn't see them.
       // Rejected and Junk leads show in the pipeline/list.
-      const canSeeConverted = ["Admin", "Sales"].includes(req.user.role.name);
+      const canSeeConverted = ["Admin", "Sales"].includes(req.user.role.name) || isManagerRequest(req);
       const hiddenStatuses = canSeeConverted ? [] : ["Converted"];
       query.status = query.status && !hiddenStatuses.includes(query.status) ? query.status : { $nin: hiddenStatuses };
 
@@ -393,12 +438,14 @@ export default {
 
 let leadQuery = Lead.find(query)
   .populate("assignTo", "firstName lastName email role")
+  .populate("manager", "firstName lastName email")
   .populate("rejectedBy", "firstName lastName")
   .populate({
     path: "convertedBy",
     select: "firstName lastName role",
     populate: { path: "role", select: "name" }
   })
+  .populate(FOLLOWUP_NOTE_AUTHOR)
   .sort({ createdAt: -1 });
 
 if (!isOverallLead) {
@@ -454,12 +501,12 @@ const leads = await leadQuery;
   // filter, and paginate independently of the main Leads list.
   getRejectedLeads: async (req, res) => {
     try {
-      if (req.user.role?.name !== "Admin") {
+      if (req.user.role?.name !== "Admin" && !isManagerRequest(req)) {
         return res.status(403).json({ message: "Access denied: Admins only" });
       }
       const { Lead, User } = getModels(req);
       const { search = "", source, clientType, assignee, startDate, endDate, page = 1, limit = 10 } = req.query;
-      const query = { status: "Rejected" };
+      const query = { status: "Rejected", ...(await scopeFilter(req, "assignTo")) };
 
       if (search?.trim()) {
         query.$or = [
@@ -490,6 +537,8 @@ const leads = await leadQuery;
             return res.status(200).json({ leads: [], totalLeads: 0, totalPages: 0, currentPage: Number(page) });
           query.assignTo = { $in: userIds };
         }
+        if (!(await restrictFieldToVisible(req, query, "assignTo")))
+          return res.status(200).json({ leads: [], totalLeads: 0, totalPages: 0, currentPage: Number(page) });
       }
 
       if (startDate || endDate) {
@@ -542,8 +591,10 @@ const leads = await leadQuery;
       const { Lead } = getModels(req);
       let lead = await Lead.findById(req.params.id)
         .populate("assignTo", "firstName lastName email role")
+        .populate("manager", "firstName lastName email")
         .populate("notesUpdatedBy", "firstName lastName")
-        .populate("followUpNotesHistory.performedBy", "firstName lastName email");
+        .populate("followUpNotesHistory.performedBy", "firstName lastName email")
+        .populate(FOLLOWUP_NOTE_AUTHOR);
       if (!lead) return res.status(404).json({ message: "Lead not found" });
       lead = await migrateLegacyNotes(lead);
       lead = await ensureNotesListSorted(lead);
@@ -556,7 +607,7 @@ const leads = await leadQuery;
 
   updateLead: async (req, res) => {
     try {
-      const { Lead } = getModels(req);
+      const { Lead, User } = getModels(req);
       const tDB     = req.tenantDB || null;
       const before  = await Lead.findById(req.params.id).populate("assignTo");
       if (!before) return res.status(404).json({ message: "Lead not found" });
@@ -666,7 +717,39 @@ const leads = await leadQuery;
         patch.followUpUpdateCount = (before.followUpUpdateCount || 0) + 1;
       }
 
-      const isAdminLead = req.user.role?.name === "Admin";
+      // Team managers act like the Admin on their team's leads (the sales
+      // person is told about changes they didn't make themselves).
+      const isAdminLead = req.user.role?.name === "Admin" || isManagerRequest(req);
+      if (isManagerRequest(req) && patch.assignTo && String(patch.assignTo) !== String(before.assignTo?._id || before.assignTo || "")) {
+        // A manager the Admin attached to just this lead works on it but
+        // can't hand it to someone else — only their own team's leads.
+        if (!(await canActOnRecord(req, before.assignTo))) {
+          return res.status(403).json({ message: "Only the Admin can reassign this lead" });
+        }
+        if (!(await isAssignableTeamMember(req, patch.assignTo))) {
+          return res.status(400).json({ message: "You can only assign leads to your active team members" });
+        }
+      }
+
+      // Lead manager (team manager attached to just this lead) — Admin only.
+      delete patch.managerHistory;
+      let managerChanged = false;
+      if ("manager" in patch) {
+        if (req.user.role?.name !== "Admin") {
+          delete patch.manager;
+        } else {
+          const picked = await resolveRecordManager(User, patch.manager);
+          if (picked.error) return res.status(400).json({ message: picked.error });
+          patch.manager = picked.value || null;
+          if (String(patch.manager || "") !== String(before.manager || "")) {
+            managerChanged = true;
+            pushOps.managerHistory = { manager: patch.manager, changedBy: req.user._id, changedAt: new Date() };
+          }
+        }
+      }
+      if (isManagerRequest(req) && "assignTo" in patch && !patch.assignTo) {
+        return res.status(400).json({ message: "A lead must stay assigned to one of your team members" });
+      }
 
       if (patch.status && patch.status !== before.status) {
         patch.lastReminderAt = null;
@@ -728,8 +811,14 @@ const leads = await leadQuery;
       const updateOp = $push ? { ...patchWithoutPush, $push } : patchWithoutPush;
       const updated = await Lead.findByIdAndUpdate(req.params.id, updateOp, { new: true })
         .populate("assignTo", "firstName lastName email profileImage")
+        .populate("manager", "firstName lastName email")
         .populate("notesUpdatedBy", "firstName lastName")
         .populate("notesList.createdBy", "firstName lastName");
+
+      if (managerChanged && updated.manager) {
+        notifyRecordManagerAttached(getModels(req), { itemType: "lead", item: updated, managerId: updated.manager._id, actorId: req.user._id })
+          .catch((err) => console.error("Lead manager notification error:", err));
+      }
 
       if (patch.assignTo && String(patch.assignTo) !== oldAssignedToId) {
         notifyLeadOrDealAssigned(getModels(req), { itemType: "lead", item: updated, actorId: req.user._id, isReassignment: !!oldAssignedToId })
@@ -773,8 +862,7 @@ const leads = await leadQuery;
         ];
         const hasCoreEdit = coreEditPairs.some(([next, prev]) => next !== undefined && String(next) !== String(prev || ""));
         if (hasCoreEdit) {
-          const adminName = `${req.user.firstName || ""} ${req.user.lastName || ""}`.trim() || "Admin";
-          notifyLeadOrDealEdited(getModels(req), { itemType: "lead", item: updated, actorId: req.user._id, adminName })
+          notifyLeadOrDealEdited(getModels(req), { itemType: "lead", item: updated, actorId: req.user._id, adminName: actorTitle(req.user) })
             .catch((err) => console.error("notifyLeadOrDealEdited error:", err));
         }
       }
@@ -812,7 +900,7 @@ const leads = await leadQuery;
       if (lead.status === "Rejected" || lead.status === "Converted") {
         return res.status(403).json({ message: `This lead is ${lead.status.toLowerCase()} and can no longer be edited.` });
       }
-      if (lead.isActive === false && req.user.role?.name !== "Admin") {
+      if (lead.isActive === false && req.user.role?.name !== "Admin" && !isManagerRequest(req)) {
         return res.status(403).json({ message: "This lead is disabled pending admin reassignment." });
       }
 
@@ -867,6 +955,9 @@ const leads = await leadQuery;
         leadId:           lead._id,
         dealName:         lead.leadName,
         assignedTo:       lead.assignTo?._id ?? null,
+        // The lead's attached manager keeps access to the deal it becomes.
+        manager:          lead.manager || null,
+        ...(lead.manager && { managerHistory: [{ manager: lead.manager, changedBy: req.user._id, changedAt: new Date() }] }),
         convertedBy:      req.user._id,
         value:            formattedValue,
         currency:         currency || "INR",
@@ -909,10 +1000,10 @@ const leads = await leadQuery;
       // getLeads() hides Rejected/Converted leads from the sales person's own
       // account, so the sales person never sees a copy of their own conversions
       // either, while Admin always sees who converted what.
-      const isAdmin = req.user.role?.name === "Admin";
+      const isAdmin = req.user.role?.name === "Admin" || isManagerRequest(req);
       lead.status = "Converted";
       lead.convertedBy = req.user._id;
-      lead.statusHistory = [...(lead.statusHistory || []), { status: "Converted", changedAt: new Date() }];
+      lead.statusHistory = [...(lead.statusHistory || []), { status: "Converted", changedAt: new Date(), changedBy: req.user._id }];
       await lead.save();
 
       // The conversion itself (deal + lead) is done — respond right away instead
@@ -971,8 +1062,8 @@ const leads = await leadQuery;
         status: { $nin: ["Converted", "Junk", "Rejected"] },
         rejectionReason: "",
         $or: [{ followUpNotes: { $exists: false } }, { followUpNotes: { $size: 0 } }],
+        ...(await scopeFilter(req, "assignTo")),
       };
-      if (req.user.role.name !== "Admin") query.assignTo = req.user._id;
 
       const page = Math.max(1, parseInt(req.query.page, 10) || 1);
       const limit = Math.max(1, parseInt(req.query.limit, 10) || 10);
@@ -1005,7 +1096,7 @@ const leads = await leadQuery;
   getRecentLeads: async (req, res) => {
     try {
       const { Lead } = getModels(req);
-      const query = req.user.role.name === "Admin" ? {} : { assignTo: req.user._id };
+      const query = await scopeFilter(req, "assignTo");
       const leads = await Lead.find(query).sort({ createdAt: -1 }).limit(5)
         .populate("assignTo", "firstName lastName email");
       res.status(200).json(leads);
@@ -1017,9 +1108,7 @@ const leads = await leadQuery;
   getPendingLeads: async (req, res) => {
     try {
       const { Lead } = getModels(req);
-      const query = req.user.role.name === "Admin"
-        ? { status: { $ne: "Converted" } }
-        : { status: { $ne: "Converted" }, assignTo: req.user._id };
+      const query = { status: { $ne: "Converted" }, ...(await scopeFilter(req, "assignTo")) };
       const leads = await Lead.find(query).sort({ createdAt: -1 }).limit(5)
         .populate("assignTo", "firstName lastName email");
       res.status(200).json(leads);
@@ -1069,7 +1158,7 @@ const leads = await leadQuery;
       const lead = await Lead.findById(req.params.id);
       if (!lead) return res.status(404).json({ message: "Lead not found" });
 
-      const newNote = { note: note.trim(), createdAt: new Date() };
+      const newNote = { note: note.trim(), createdBy: req.user._id, createdAt: new Date() };
       if (req.file) {
         newNote.audioPath = `/uploads/leads/${req.file.filename}`;
         newNote.audioName = req.file.originalname;
@@ -1085,7 +1174,8 @@ const leads = await leadQuery;
 
       const updated = await Lead.findById(req.params.id)
         .populate("assignTo", "firstName lastName email role")
-        .populate("followUpNotesHistory.performedBy", "firstName lastName email");
+        .populate("followUpNotesHistory.performedBy", "firstName lastName email")
+        .populate(FOLLOWUP_NOTE_AUTHOR);
       res.status(200).json({ message: "Follow-up note added", lead: updated });
     } catch (error) {
       res.status(400).json({ message: error.message });
@@ -1115,7 +1205,8 @@ const leads = await leadQuery;
 
       const updated = await Lead.findById(req.params.id)
         .populate("assignTo", "firstName lastName email role")
-        .populate("followUpNotesHistory.performedBy", "firstName lastName email");
+        .populate("followUpNotesHistory.performedBy", "firstName lastName email")
+        .populate(FOLLOWUP_NOTE_AUTHOR);
       res.status(200).json({ message: "Follow-up note updated", lead: updated });
     } catch (error) {
       res.status(400).json({ message: error.message });
@@ -1139,7 +1230,8 @@ const leads = await leadQuery;
 
       const updated = await Lead.findById(req.params.id)
         .populate("assignTo", "firstName lastName email role")
-        .populate("followUpNotesHistory.performedBy", "firstName lastName email");
+        .populate("followUpNotesHistory.performedBy", "firstName lastName email")
+        .populate(FOLLOWUP_NOTE_AUTHOR);
       res.status(200).json({ message: "Follow-up note deleted", lead: updated });
     } catch (error) {
       res.status(400).json({ message: error.message });
@@ -1225,7 +1317,7 @@ const leads = await leadQuery;
   // in the list, status flips to Rejected, and it shows disabled/blurred to everyone.
   rejectLead: async (req, res) => {
     try {
-      if (req.user.role?.name !== "Admin") {
+      if (req.user.role?.name !== "Admin" && !isManagerRequest(req)) {
         return res.status(403).json({ message: "Access denied: Admins only" });
       }
       const { Lead } = getModels(req);
@@ -1241,7 +1333,7 @@ const leads = await leadQuery;
       if (customReason) lead.customRejectionReason = customReason.trim();
       lead.rejectedBy = req.user._id;
       lead.rejectedAt = new Date();
-      lead.statusHistory = [...(lead.statusHistory || []), { status: "Rejected", changedAt: new Date() }];
+      lead.statusHistory = [...(lead.statusHistory || []), { status: "Rejected", changedAt: new Date(), changedBy: req.user._id }];
       
       // Analytics calculations
       const createdAt = new Date(lead.createdAt || Date.now());
@@ -1252,7 +1344,7 @@ const leads = await leadQuery;
       await lead.save();
 
       if (lead.assignTo) {
-        const adminName = `${req.user.firstName || ""} ${req.user.lastName || ""}`.trim() || "Admin";
+        const adminName = actorTitle(req.user);
         notifyUser(String(lead.assignTo._id), "lead_rejected", { leadId: lead._id, leadName: lead.leadName, reason: reason.trim() });
         await sendNotification(lead.assignTo._id, `Lead "${lead.leadName}" was rejected by ${adminName}. Reason: ${reason.trim()}`, "lead",
           { leadId: lead._id, leadName: lead.leadName }, { title: "Lead Rejected" }, req.tenantDB || null);
@@ -1354,6 +1446,63 @@ const leads = await leadQuery;
       res.status(200).json({ leads, totalLeads, totalPages: Math.ceil(totalLeads / limit), currentPage: Number(page) });
     } catch (error) {
       console.error("Get trash leads error:", error);
+      res.status(500).json({ message: error.message });
+    }
+  },
+
+  // Admin: attach (or remove, with manager: null) a team manager on many
+  // leads at once — Leads list → select → "Set Manager". The manager only
+  // gets these leads, not the sales persons' other leads.
+  bulkSetLeadManager: async (req, res) => {
+    try {
+      if (req.user.role?.name !== "Admin") {
+        return res.status(403).json({ message: "Access denied: Admins only" });
+      }
+      const { Lead, User } = getModels(req);
+      const { ids, manager } = req.body;
+      if (!Array.isArray(ids) || ids.length === 0) return res.status(400).json({ message: "No lead IDs provided" });
+
+      const picked = await resolveRecordManager(User, manager === undefined ? null : manager);
+      if (picked.error) return res.status(400).json({ message: picked.error });
+      const newManager = picked.value || null;
+
+      // Only leads whose manager actually changes get a history entry.
+      const changing = await Lead.find({ _id: { $in: ids }, manager: { $ne: newManager } }).select("_id leadName");
+      if (changing.length) {
+        await Lead.updateMany(
+          { _id: { $in: changing.map((l) => l._id) } },
+          {
+            $set: { manager: newManager },
+            $push: { managerHistory: { manager: newManager, changedBy: req.user._id, changedAt: new Date() } },
+          }
+        );
+      }
+
+      if (newManager && changing.length) {
+        const models = getModels(req);
+        if (changing.length === 1) {
+          notifyRecordManagerAttached(models, { itemType: "lead", item: changing[0], managerId: newManager, actorId: req.user._id })
+            .catch((err) => console.error("Lead manager notification error:", err));
+        } else {
+          const by = actorTitle(req.user);
+          if (models.Notification) {
+            createNotification(models.Notification, {
+              userId: String(newManager),
+              title: "Leads Added for You to Manage",
+              message: `${by} added you as the manager of ${changing.length} leads.`,
+              type: "task",
+              meta: { recordManagerAttached: true, itemType: "lead", count: changing.length },
+            }).catch((err) => console.error("Bulk lead manager notification error:", err));
+          }
+        }
+      }
+
+      res.status(200).json({
+        message: newManager ? `Manager set on ${changing.length} lead(s)` : `Manager removed from ${changing.length} lead(s)`,
+        updatedCount: changing.length,
+      });
+    } catch (error) {
+      console.error("Bulk set lead manager error:", error);
       res.status(500).json({ message: error.message });
     }
   },
@@ -1461,10 +1610,9 @@ const leads = await leadQuery;
   exportLeads: async (req, res) => {
     try {
       const { Lead } = getModels(req);
-      const query = {};
-      if (req.user.role.name !== "Admin") query.assignTo = req.user._id;
+      const query = { ...(await scopeFilter(req, "assignTo")) };
 
-      const hiddenStatuses = req.user.role.name !== "Admin" ? ["Rejected", "Converted"] : ["Rejected"];
+      const hiddenStatuses = req.user.role.name !== "Admin" && !isManagerRequest(req) ? ["Rejected", "Converted"] : ["Rejected"];
       query.status = { $nin: hiddenStatuses };
 
       // Optional date range filter (by createdAt) — omit either/both to
@@ -1536,7 +1684,22 @@ const leads = await leadQuery;
       // Users + rotation are loaded once, up front — not per row.
       let matchUser = () => null;
       let rotator = null;
-      if (isAdminImporter) {
+      // Team managers import for their team: file matches limited to active
+      // team members, everything else round robin across the active team.
+      const isManagerImporter = isManagerRequest(req);
+      if (isManagerImporter) {
+        const team = await User.find({ reportsTo: req.user._id })
+          .select("_id email firstName lastName status")
+          .sort({ firstName: 1, lastName: 1, _id: 1 })
+          .lean();
+        const activeTeam = team.filter(isUserActive);
+        if (!activeTeam.length) {
+          return res.status(400).json({ success: false, message: "You have no active team members to assign these leads to" });
+        }
+        if (assignMode === "file") matchUser = buildUserMatcher(activeTeam);
+        let idx = -1;
+        rotator = { next: () => activeTeam[(idx = (idx + 1) % activeTeam.length)]._id, commit: async () => {} };
+      } else if (isAdminImporter) {
         if (assignMode === "file") {
           const users = await User.find({}).select("_id email firstName lastName status").lean();
           matchUser = buildUserMatcher(users);
@@ -1563,7 +1726,7 @@ const leads = await leadQuery;
         }
 
         let assignTo = null;
-        if (isAdminImporter) {
+        if (isAdminImporter || isManagerImporter) {
           if (assignMode === "file") {
             const matched = matchUser(row.assignTo);
             if (matched && isUserActive(matched)) {
@@ -1626,7 +1789,7 @@ const leads = await leadQuery;
       // Save where the rotation stopped so the next incoming lead continues from there.
       if (rotator) await rotator.commit();
 
-      res.status(200).json({ success: true, ...results, ...(isAdminImporter && { assignment: assignStats }) });
+      res.status(200).json({ success: true, ...results, ...((isAdminImporter || isManagerImporter) && { assignment: assignStats }) });
     } catch (error) {
       console.error("Error bulk-importing leads:", error);
       res.status(500).json({ success: false, message: error.message });
@@ -1683,8 +1846,7 @@ const leads = await leadQuery;
       // leads, so flagging a duplicate they have no way to see or act on
       // would just be a confusing, unexplained warning — and would leak
       // the existence of another rep's lead they otherwise can't view.
-      const isAdmin = req.user.role?.name === "Admin";
-      const scope = isAdmin ? {} : { assignTo: req.user._id };
+      const scope = await scopeFilter(req, "assignTo");
 
       if (email && email.trim()) {
         const query = {
@@ -1729,6 +1891,8 @@ const leads = await leadQuery;
         .populate("followUpDateHistory.changedBy", "firstName lastName")
         .populate("assignmentHistory.assignedTo", "firstName lastName")
         .populate("assignmentHistory.assignedBy", "firstName lastName")
+        .populate("managerHistory.manager", "firstName lastName")
+        .populate("managerHistory.changedBy", "firstName lastName")
         .populate("followUpNotesHistory.performedBy", "firstName lastName")
         .populate("notesHistory.changedBy", "firstName lastName")
         .populate("attachments.uploadedBy", "firstName lastName");
@@ -1768,6 +1932,15 @@ const leads = await leadQuery;
           description: `Lead reassigned to ${nameOf(h.assignedTo) || "Unknown"}`,
           performedBy: asPerson(h.assignedBy),
           timestamp: h.assignedAt,
+        });
+      });
+
+      (lead.managerHistory || []).forEach((h) => {
+        events.push({
+          type: "manager_changed",
+          description: h.manager ? `Manager set to ${nameOf(h.manager)}` : "Manager removed",
+          performedBy: asPerson(h.changedBy),
+          timestamp: h.changedAt,
         });
       });
 
@@ -1941,6 +2114,8 @@ const leads = await leadQuery;
       }
 
       events.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+      // "Ravi K (Sales Manager)" — role shown next to whoever did each step.
+      await attachPersonRoles(getModels(req).User, events);
 
       res.status(200).json({ leadId, activity: events });
     } catch (err) {

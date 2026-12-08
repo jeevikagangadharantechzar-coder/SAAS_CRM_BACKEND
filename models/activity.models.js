@@ -57,6 +57,13 @@ const activitySchema = new mongoose.Schema(
       ref: "User",
     },
 
+    // Who created it (sales person, their manager or the Admin).
+    createdBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+
     //  (Prevents duplicate activity reminders)
     reminderSent: {
       type: Boolean,
