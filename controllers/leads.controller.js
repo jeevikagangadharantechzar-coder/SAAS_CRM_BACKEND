@@ -35,6 +35,7 @@ const getModels = (req) => {
 };
 
 import { createAssignmentRotator, buildUserMatcher, isUserActive } from "../services/leadAssignment.js";
+import { isSalesLike } from "../middlewares/auth.middleware.js";
 import {
   isManagerRequest,
   scopeFilter,
@@ -613,6 +614,12 @@ const leads = await leadQuery;
       if (!before) return res.status(404).json({ message: "Lead not found" });
 
       const patch = { ...req.body };
+
+      // Converted / Rejected are final — their status can't be moved (e.g. by
+      // dragging the card in the pipeline).
+      if (patch.status && patch.status !== before.status && ["Converted", "Rejected"].includes(before.status)) {
+        return res.status(400).json({ message: `This lead is ${before.status.toLowerCase()} and its status cannot be changed.` });
+      }
 
       // Check for reassignment action
       const { taskAction, newTaskName, extendedTaskDueDate, extendedTaskDescription, targetAction, extendedTargetEndDate, extendedTargetDescription } = patch;
@@ -1317,8 +1324,10 @@ const leads = await leadQuery;
   // in the list, status flips to Rejected, and it shows disabled/blurred to everyone.
   rejectLead: async (req, res) => {
     try {
-      if (req.user.role?.name !== "Admin" && !isManagerRequest(req)) {
-        return res.status(403).json({ message: "Access denied: Admins only" });
+      // Admin, team managers and sales-like roles; the route's adminOrAssigned
+      // already limits sales to their own leads and managers to their team.
+      if (req.user.role?.name !== "Admin" && !isManagerRequest(req) && !isSalesLike(req.user.role?.name)) {
+        return res.status(403).json({ message: "Access denied: you cannot reject leads" });
       }
       const { Lead } = getModels(req);
       const { reason, customReason } = req.body;
@@ -1326,6 +1335,9 @@ const leads = await leadQuery;
 
       const lead = await Lead.findById(req.params.id).populate("assignTo");
       if (!lead) return res.status(404).json({ message: "Lead not found" });
+      if (lead.status === "Converted" || lead.status === "Rejected") {
+        return res.status(400).json({ message: `This lead is already ${lead.status.toLowerCase()} and cannot be rejected.` });
+      }
 
       const previousStatus = lead.status;
       lead.status = "Rejected";
