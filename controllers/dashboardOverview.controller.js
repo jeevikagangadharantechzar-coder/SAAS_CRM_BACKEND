@@ -43,7 +43,8 @@ export default {
       const invoicesReq  = { ...req, query: { start, end } };
       const summaryReq   = { ...req, query: { start, end } };
       const meetingsReq  = { ...req, query: { start, end } };
-      const streakReq    = { ...req, query: { startDate: start, endDate: end } }; // matching streak controller expectations if it uses startDate/endDate
+      // All time → full history; without allTime the streak controller falls back to the current month
+      const streakReq    = { ...req, query: isAllTime ? { allTime: "true" } : { startDate: start, endDate: end } };
 
       const [leadsRes, dealsRes, dealsWonRes, dealsLostRes, invoicesRes, summaryRes, meetingsRes, streakRes] = await Promise.all([
         capture(leadsController.getLeads, leadsReq),
