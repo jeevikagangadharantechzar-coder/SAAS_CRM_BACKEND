@@ -46,6 +46,7 @@ import {
   resolveRecordManager,
   canActOnRecord,
   removesAnyFile,
+  fileDeletionEntries,
 } from "../services/team.service.js";
 
 // Same shape as dealDetail.controller.js's activity-log helpers — kept
@@ -721,6 +722,10 @@ const leads = await leadQuery;
         }));
       }
       patch.images = [...existingImages, ...newImages];
+
+      // Activity Log: who deleted which attachment / image.
+      const deletedFileEntries = fileDeletionEntries(before, { attachments: patch.attachments, images: patch.images }, req.user._id);
+      if (deletedFileEntries.length) pushOps.fileHistory = { $each: deletedFileEntries };
 
       const oldFollowUpDate = before.followUpDate;
       const newFollowUpDate = patch.followUpDate ? new Date(patch.followUpDate) : null;
@@ -1916,7 +1921,9 @@ const leads = await leadQuery;
         .populate("managerHistory.changedBy", "firstName lastName")
         .populate("followUpNotesHistory.performedBy", "firstName lastName")
         .populate("notesHistory.changedBy", "firstName lastName")
-        .populate("attachments.uploadedBy", "firstName lastName");
+        .populate("attachments.uploadedBy", "firstName lastName")
+        .populate("images.uploadedBy", "firstName lastName")
+        .populate("fileHistory.performedBy", "firstName lastName");
       if (!lead) return res.status(404).json({ message: "Lead not found" });
 
       const events = [];
@@ -2001,12 +2008,32 @@ const leads = await leadQuery;
         });
       });
 
+      // Uploads stay listed even after a delete — the delete is its own event below.
       (lead.attachments || []).forEach((a) => {
         events.push({
           type: "attachment_uploaded",
           description: `Attachment uploaded: ${a.name}`,
           performedBy: asPerson(a.uploadedBy),
           timestamp: a.uploadedAt,
+        });
+      });
+      (lead.images || []).forEach((i) => {
+        events.push({
+          type: "image_uploaded",
+          description: `Image uploaded: ${i.name || "image"}`,
+          performedBy: asPerson(i.uploadedBy),
+          timestamp: i.uploadedAt,
+        });
+      });
+
+      // Attachment / image deleted or restored — kept even after a permanent delete.
+      (lead.fileHistory || []).forEach((h) => {
+        const what = h.kind === "image" ? "Image" : "Attachment";
+        events.push({
+          type: h.action === "restored" ? "file_restored" : "file_deleted",
+          description: `${what} ${h.action}: ${h.name || "file"}`,
+          performedBy: asPerson(h.performedBy),
+          timestamp: h.at,
         });
       });
 

@@ -31,6 +31,7 @@ import {
   actorTitle,
   resolveRecordManager,
   removesAnyFile,
+  fileDeletionEntries,
 } from "../services/team.service.js";
 
 // Deals the logged-in user may see: everything with "View All Deals" (Admin
@@ -861,6 +862,10 @@ export default {
       ) {
         return res.status(403).json({ message: "Only the Admin can delete or trash records" });
       }
+
+      // Activity Log: who deleted which attachment / image.
+      const deletedFileEntries = fileDeletionEntries(deal, { attachments: keptAttachments, images: keptImages }, req.user._id);
+      if (deletedFileEntries.length) pushFields.fileHistory = { $each: deletedFileEntries };
 
       if (customFields !== undefined) {
         try {

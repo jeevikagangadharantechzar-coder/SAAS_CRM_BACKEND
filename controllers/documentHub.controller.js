@@ -47,6 +47,40 @@ const managerCanSeeDoc = async (req, doc, { Lead, Deal }) => {
   return !!source?.manager && String(source.manager) === String(req.user._id);
 };
 
+// Adds a "deleted" / "restored" entry to the source lead/deal's fileHistory
+// (its Activity Log). Skips files already in that state — a file counts as
+// deleted when it's flagged isDeleted or its latest fileHistory entry is
+// "deleted" — so a delete done from the lead/deal page (which logs it
+// itself) isn't logged twice. Never throws: the log must not block the
+// delete/restore.
+const logSourceFileEvent = async (req, { sourceType, sourceId, documentId }, action) => {
+  try {
+    const { Lead, Deal } = getModels(req);
+    const Model = sourceType === "Lead" ? Lead : sourceType === "Deal" ? Deal : null;
+    if (!Model || !sourceId || !documentId) return;
+    const source = await Model.findById(sourceId).select("attachments images fileHistory").lean();
+    if (!source) return;
+    const id = String(documentId);
+    const att = (source.attachments || []).find((f) => String(f._id) === id);
+    const img = att ? null : (source.images || []).find((f) => String(f._id) === id);
+    const file = att || img;
+    if (!file) return;
+    const lastEntry = [...(source.fileHistory || [])].reverse().find((h) => String(h.fileId) === id);
+    const isDeletedNow = !!file.isDeleted || lastEntry?.action === "deleted";
+    if (action === "deleted" && isDeletedNow) return;
+    if (action === "restored" && !isDeletedNow) return;
+    await Model.updateOne(
+      { _id: sourceId },
+      { $push: { fileHistory: {
+        action, kind: att ? "attachment" : "image", fileId: file._id,
+        name: file.name || "", performedBy: req.user._id, at: new Date(),
+      } } }
+    );
+  } catch (err) {
+    console.error("File history log error:", err.message);
+  }
+};
+
 // `allowManager`: also let a team manager in on their team's documents —
 // only for read / reply actions. Delete, restore and approve stay Admin
 // (or the document's own people).
@@ -467,6 +501,9 @@ const documentHubController = {
         return res.status(400).json({ success: false, message: "Assignment is already soft deleted" });
       }
 
+      // Activity Log on the lead/deal (only for Lead/Deal files).
+      await logSourceFileEvent(req, doc, "deleted");
+
       doc.deletedAt = new Date();
       await doc.save();
 
@@ -539,6 +576,9 @@ const documentHubController = {
           }
         }
 
+        // Activity Log on the lead/deal: "Attachment deleted by …"
+        await logSourceFileEvent(req, doc, "deleted");
+
         if (doc.isNew) {
           doc.deletedAt = new Date();
           await doc.save();
@@ -572,6 +612,9 @@ const documentHubController = {
 
       doc.deletedAt = null;
       await doc.save();
+
+      // Activity Log on the lead/deal: "Attachment restored by …"
+      await logSourceFileEvent(req, doc, "restored");
 
       // IMPORTANT: Unified restore â€” we must also undelete it from the Lead/Deal array!
       const { Lead, Deal } = getModels(req);

@@ -36,6 +36,8 @@ export default {
         .populate("stageHistory.movedBy", "firstName lastName")
         .populate("followUpHistory.changedBy", "firstName lastName")
         .populate("attachments.uploadedBy", "firstName lastName")
+        .populate("images.uploadedBy", "firstName lastName")
+        .populate("fileHistory.performedBy", "firstName lastName")
         .populate("assignmentHistory.assignedTo", "firstName lastName")
         .populate("assignmentHistory.assignedBy", "firstName lastName")
         .populate("managerHistory.manager", "firstName lastName")
@@ -112,12 +114,32 @@ export default {
         });
       });
 
+      // Uploads stay listed even after a delete — the delete is its own event below.
       (deal.attachments || []).forEach((a) => {
         events.push({
           type: "attachment_uploaded",
           description: `Attachment uploaded: ${a.name}`,
           performedBy: asPerson(a.uploadedBy),
           timestamp: a.uploadedAt,
+        });
+      });
+      (deal.images || []).forEach((i) => {
+        events.push({
+          type: "image_uploaded",
+          description: `Image uploaded: ${i.name || "image"}`,
+          performedBy: asPerson(i.uploadedBy),
+          timestamp: i.uploadedAt,
+        });
+      });
+
+      // Attachment / image deleted or restored — kept even after a permanent delete.
+      (deal.fileHistory || []).forEach((h) => {
+        const what = h.kind === "image" ? "Image" : "Attachment";
+        events.push({
+          type: h.action === "restored" ? "file_restored" : "file_deleted",
+          description: `${what} ${h.action}: ${h.name || "file"}`,
+          performedBy: asPerson(h.performedBy),
+          timestamp: h.at,
         });
       });
 

@@ -23,7 +23,15 @@ const dealSchema = new mongoose.Schema({
     changedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
     changedAt: { type: Date, default: Date.now },
   }],
-  value: { 
+  fileHistory: [{
+    action:      { type: String, enum: ["deleted", "restored"], required: true },
+    kind:        { type: String, enum: ["attachment", "image"], default: "attachment" },
+    fileId:      { type: mongoose.Schema.Types.ObjectId, default: null },
+    name:        { type: String, default: "" },
+    performedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    at:          { type: Date, default: Date.now },
+  }],
+  value: {
     type: String, 
     required: true 
   },

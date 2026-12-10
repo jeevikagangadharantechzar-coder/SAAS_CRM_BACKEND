@@ -56,6 +56,18 @@ const leadSchema = new mongoose.Schema(
         changedAt: { type: Date, default: Date.now },
       },
     ],
+    // Who deleted / restored which attachment or image, and when (Activity
+    // Log). Kept separately so the entry survives a permanent delete.
+    fileHistory: [
+      {
+        action:      { type: String, enum: ["deleted", "restored"], required: true },
+        kind:        { type: String, enum: ["attachment", "image"], default: "attachment" },
+        fileId:      { type: mongoose.Schema.Types.ObjectId, default: null }, // the attachment/image _id
+        name:        { type: String, default: "" },
+        performedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+        at:          { type: Date, default: Date.now },
+      },
+    ],
 
     // False while the item is overdue on an expired Target and awaiting admin
     // reassignment — the owning sales person keeps seeing it (read-only) until

@@ -142,6 +142,18 @@ const dealSchema = new mongoose.Schema({
       changedAt: { type: Date, default: Date.now },
     },
   ],
+  // Who deleted / restored which attachment or image, and when (Activity
+  // Log). Kept separately so the entry survives a permanent delete.
+  fileHistory: [
+    {
+      action:      { type: String, enum: ["deleted", "restored"], required: true },
+      kind:        { type: String, enum: ["attachment", "image"], default: "attachment" },
+      fileId:      { type: mongoose.Schema.Types.ObjectId, default: null }, // the attachment/image _id
+      name:        { type: String, default: "" },
+      performedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+      at:          { type: Date, default: Date.now },
+    },
+  ],
   // Every edit of the deal's details (name, value, contact, address...),
   // oldest first — one entry per save, listing each field that changed, so
   // the Activity Log shows edits and not just stage/assignee moves.

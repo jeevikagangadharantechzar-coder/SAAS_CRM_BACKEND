@@ -137,7 +137,14 @@ export const canActOnRecord = async (req, ownerId, recordManagerId = null) => {
  * currently has. Used to stop team managers deleting attachments/images —
  * managers never delete anything. Files are matched by _id, else by path.
  */
-export const removesAnyFile = (beforeFiles = [], afterFiles = []) => {
+export const removesAnyFile = (beforeFiles = [], afterFiles = []) =>
+  removedFiles(beforeFiles, afterFiles).length > 0;
+
+/**
+ * The files (still live in `beforeFiles`) that a save removes — dropped from
+ * the list or newly flagged isDeleted. Files are matched by _id, else by path.
+ */
+export const removedFiles = (beforeFiles = [], afterFiles = []) => {
   const pathOf = (f) => String((typeof f === "string" ? f : f?.path) || "").replace(/^\/+/, "");
   const byId = new Map();
   const byPath = new Map();
@@ -148,11 +155,29 @@ export const removesAnyFile = (beforeFiles = [], afterFiles = []) => {
   }
   return (beforeFiles || [])
     .filter((f) => f && !f.isDeleted && !f.deletedAt)
-    .some((f) => {
+    .filter((f) => {
       const now = (f._id && byId.get(String(f._id))) || byPath.get(pathOf(f));
       return !now || !!now.isDeleted;
     });
 };
+
+/**
+ * fileHistory entries ("deleted") for a save — one per removed attachment
+ * and image — for the lead/deal Activity Log.
+ */
+export const fileDeletionEntries = (before, { attachments, images }, userId) => {
+  const at = new Date();
+  const entry = (kind) => (f) => ({
+    action: "deleted", kind, fileId: f._id || null,
+    name: f.name || pathOfName(f.path), performedBy: userId || null, at,
+  });
+  return [
+    ...removedFiles(before?.attachments, attachments).map(entry("attachment")),
+    ...removedFiles(before?.images, images).map(entry("image")),
+  ];
+};
+
+const pathOfName = (p) => String(p || "").split("/").pop() || "file";
 
 /**
  * File access (preview / download) for a lead or deal file. Anyone who may
