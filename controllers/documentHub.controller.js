@@ -10,6 +10,7 @@ import getDocumentAssignmentModel from "../models/documentAssignment.model.js";
 import { notifyUser } from "../realtime/socket.js";
 import { removeLeadDealSource } from "../utils/documentHubCleanup.js";
 import mongoose from "mongoose";
+import { isManagerRequest, getRequestVisibleIds, canActOnRecord, actorTitle } from "../services/team.service.js";
 
 const getModels = (req) => {
   if (req.tenantDB) return getTenantModels(req.tenantDB);
@@ -23,32 +24,65 @@ const getModels = (req) => {
   };
 };
 
-const resolveAuth = async (req, assignmentId, DocumentAssignment) => {
+// Team manager reach in the Document Hub: documents assigned to their team
+// (themselves included), plus documents of leads/deals the Admin attached
+// them to. Returns null for everyone else (no extra reach).
+const managerDocScope = async (req, { Lead, Deal }) => {
+  if (!isManagerRequest(req)) return null;
+  const teamIds = (await getRequestVisibleIds(req)) || [req.user._id];
+  const [leadIds, dealIds] = await Promise.all([
+    Lead ? Lead.find({ manager: req.user._id }).distinct("_id") : [],
+    Deal ? Deal.find({ manager: req.user._id }).distinct("_id") : [],
+  ]);
+  return { $or: [{ assignedTo: { $in: teamIds } }, { sourceId: { $in: [...leadIds, ...dealIds] } }] };
+};
+
+// May the logged-in manager see this one assignment? (see managerDocScope)
+const managerCanSeeDoc = async (req, doc, { Lead, Deal }) => {
+  if (!isManagerRequest(req)) return false;
+  if (await canActOnRecord(req, doc.assignedTo)) return true;
+  const Model = doc.sourceType === "Lead" ? Lead : doc.sourceType === "Deal" ? Deal : null;
+  if (!Model) return false;
+  const source = await Model.findById(doc.sourceId).select("manager").lean();
+  return !!source?.manager && String(source.manager) === String(req.user._id);
+};
+
+// `allowManager`: also let a team manager in on their team's documents —
+// only for read / reply actions. Delete, restore and approve stay Admin
+// (or the document's own people).
+const resolveAuth = async (req, assignmentId, DocumentAssignment, { allowManager = false } = {}) => {
   const isAdmin = req.user.role?.name === "Admin";
   const userId = String(req.user._id);
 
   const doc = await DocumentAssignment.findById(assignmentId);
   if (!doc) throw new Error("Document assignment not found");
-  
+
   if (!isAdmin && String(doc.assignedTo) !== userId && String(doc.assignedBy) !== userId) {
-    throw new Error("Unauthorized");
+    if (!(allowManager && (await managerCanSeeDoc(req, doc, getModels(req))))) {
+      throw new Error("Unauthorized");
+    }
   }
-  
+
   return doc;
 };
 
 const documentHubController = {
   getAllDocuments: async (req, res) => {
     try {
-      const { DocumentAssignment } = getModels(req);
+      const models = getModels(req);
+      const { DocumentAssignment } = models;
       const userId = String(req.user._id);
       const isAdmin = req.user.role?.name === "Admin";
-      
+
       const { search = "", sourceType, status, page = 1, limit = 50 } = req.query;
-      
+
       let query = { deletedAt: null };
 
-      if (!isAdmin) {
+      const managerScope = isAdmin ? null : await managerDocScope(req, models);
+      if (managerScope) {
+        // Team manager: their team's documents + those of records attached to them
+        query.$and = [managerScope];
+      } else if (!isAdmin) {
         // Salesman can only see documents assigned explicitly to them
         query.assignedTo = userId;
       }
@@ -318,8 +352,8 @@ const documentHubController = {
     try {
       const { DocumentAssignment } = getModels(req);
       const { id } = req.params;
-      
-      const doc = await resolveAuth(req, id, DocumentAssignment);
+
+      const doc = await resolveAuth(req, id, DocumentAssignment, { allowManager: true });
 
       // Only the assigned reviewer opening the document counts as "Viewed"
       if (doc.status === "Assigned" && String(doc.assignedTo) === String(req.user._id)) {
@@ -358,9 +392,11 @@ const documentHubController = {
         return res.status(400).json({ success: false, message: "text is required" });
       }
 
-      const doc = await resolveAuth(req, id, DocumentAssignment);
-      
+      const doc = await resolveAuth(req, id, DocumentAssignment, { allowManager: true });
+
       const isSalesman = String(doc.assignedTo) === String(req.user._id);
+      // "Admin" or e.g. "Sales Manager Ravi K" — who is replying to the salesman.
+      const replier = req.user.role?.name === "Admin" ? "Admin" : actorTitle(req.user);
 
       doc.activity = doc.activity || [];
       doc.activity.push({
@@ -398,9 +434,9 @@ const documentHubController = {
             userId: doc.assignedTo,
             createdBy: req.user._id,
             type: "admin",
-            title: "Admin Replied",
-            message: `Admin replied to document: ${doc.documentName}`,
-            text: `Admin replied to document: ${doc.documentName}`,
+            title: replier === "Admin" ? "Admin Replied" : `${replier} Replied`,
+            message: `${replier} replied to document: ${doc.documentName}`,
+            text: `${replier} replied to document: ${doc.documentName}`,
             isRead: false,
             expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
           });
@@ -423,8 +459,10 @@ const documentHubController = {
       const { DocumentAssignment } = getModels(req);
       const { id } = req.params;
 
+      // No allowManager: a team manager can delete only their own documents
+      // (e.g. an external file they uploaded), never their team's.
       const doc = await resolveAuth(req, id, DocumentAssignment);
-      
+
       if (doc.deletedAt) {
         return res.status(400).json({ success: false, message: "Assignment is already soft deleted" });
       }
@@ -445,6 +483,10 @@ const documentHubController = {
 
       const { DocumentAssignment, Lead, Deal } = getModels(req);
       const { sourceDocId } = req.params;
+
+      if (isManagerRequest(req)) {
+        return res.status(403).json({ success: false, message: "Only the Admin can delete or trash records" });
+      }
 
       let doc = await DocumentAssignment.findOne({ documentId: sourceDocId });
 
@@ -713,8 +755,11 @@ const documentHubController = {
       let filePath = null;
       let originalName = null;
 
-      const checkAccess = async (ownerId) => {
+      // `recordManager`: the manager the Admin attached to that lead/deal.
+      const checkAccess = async (ownerId, recordManager = null) => {
         if (isAdmin || String(ownerId) === String(req.user._id)) return true;
+        // Team manager: their team's records, or one attached to them.
+        if (isManagerRequest(req) && (await canActOnRecord(req, ownerId, recordManager))) return true;
         const assignment = await DocumentAssignment.findOne({ documentId, assignedTo: req.user._id });
         return !!assignment;
       };
@@ -722,7 +767,7 @@ const documentHubController = {
       if (sourceType === "Lead") {
         const lead = await Lead.findById(sourceId).lean();
         if (!lead) return res.status(404).json({ message: "Lead not found" });
-        if (!(await checkAccess(lead.assignTo))) return res.status(403).json({ message: "Access denied" });
+        if (!(await checkAccess(lead.assignTo, lead.manager))) return res.status(403).json({ message: "Access denied" });
 
         const file = [...(lead.attachments || []), ...(lead.images || [])].find(f => String(f._id) === documentId || f.path?.includes(documentId));
         if (!file) return res.status(404).json({ message: "File not found in Lead" });
@@ -732,7 +777,7 @@ const documentHubController = {
       else if (sourceType === "Deal") {
         const deal = await Deal.findById(sourceId).lean();
         if (!deal) return res.status(404).json({ message: "Deal not found" });
-        if (!(await checkAccess(deal.assignedTo))) return res.status(403).json({ message: "Access denied" });
+        if (!(await checkAccess(deal.assignedTo, deal.manager))) return res.status(403).json({ message: "Access denied" });
 
         const file = [...(deal.attachments || []), ...(deal.images || [])].find(f => String(f._id) === documentId || f.path?.includes(documentId));
         if (!file) return res.status(404).json({ message: "File not found in Deal" });

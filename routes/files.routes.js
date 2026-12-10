@@ -6,6 +6,7 @@ import { getTenantModels } from "../models/tenant/index.js";
 import LeadLegacy from "../models/leads.model.js";
 import DealLegacy from "../models/deals.model.js";
 import ExternalDocumentLegacy from "../models/externalDocument.model.js";
+import { canOpenRecordFiles, canActOnRecord, isManagerRequest } from "../services/team.service.js";
 
 const router = express.Router();
 
@@ -26,6 +27,8 @@ const authorizeFileAccess = async (req, relativePath) => {
   const userId = String(req.user._id);
   const searchPath = { $regex: relativePath.replace(/\\/g, '/').split('/').pop() + "$" }; // Match end of path
 
+  // Lead/deal files: anyone who may work on the record — the assignee, their
+  // team manager, or the manager the Admin attached to that one record.
   if (relativePath.includes("uploads/leads") || relativePath.includes("uploads\\leads")) {
     const lead = await Lead.findOne({
       $or: [
@@ -33,19 +36,25 @@ const authorizeFileAccess = async (req, relativePath) => {
         { "images.path": searchPath },
         { "followUpNotes.audio": searchPath }
       ]
-    }).lean();
-    if (lead && String(lead.assignTo) !== userId) return false;
+    }).select("assignTo manager").lean();
+    if (lead && !(await canOpenRecordFiles(req, lead, "assignTo"))) return false;
   } else if (relativePath.includes("uploads/deals") || relativePath.includes("uploads\\deals")) {
     const deal = await Deal.findOne({
       $or: [
         { "attachments.path": searchPath },
         { "images.path": searchPath }
       ]
-    }).lean();
-    if (deal && String(deal.assignedTo) !== userId) return false;
+    }).select("assignedTo manager").lean();
+    if (deal && !(await canOpenRecordFiles(req, deal, "assignedTo"))) return false;
   } else if (relativePath.includes("uploads/documents") || relativePath.includes("uploads\\documents")) {
     const extDoc = await ExternalDocument.findOne({ path: searchPath }).lean();
-    if (extDoc && String(extDoc.assignedTo) !== userId && String(extDoc.uploadedBy) !== userId) return false;
+    if (
+      extDoc &&
+      String(extDoc.assignedTo) !== userId &&
+      String(extDoc.uploadedBy) !== userId &&
+      // A team manager may open documents assigned to their team members.
+      !(isManagerRequest(req) && (await canActOnRecord(req, extDoc.assignedTo)))
+    ) return false;
   }
   
   return true; // Default to allow if it's a generic file (like user avatar) or not found in restricted folders

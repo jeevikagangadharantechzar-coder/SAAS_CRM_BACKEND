@@ -45,6 +45,7 @@ import {
   attachPersonRoles,
   resolveRecordManager,
   canActOnRecord,
+  removesAnyFile,
 } from "../services/team.service.js";
 
 // Same shape as dealDetail.controller.js's activity-log helpers — kept
@@ -688,6 +689,14 @@ const leads = await leadQuery;
         existingImages = before.images || [];
       }
       existingImages = existingImages.map(normalizeFile).filter(Boolean);
+
+      // Team managers can add files but never delete them (Admin / owner only).
+      if (
+        isManagerRequest(req) &&
+        (removesAnyFile(before.attachments, existingAttachments) || removesAnyFile(before.images, existingImages))
+      ) {
+        return res.status(403).json({ message: "Only the Admin can delete or trash records" });
+      }
 
       if (req.body.customFields) {
         try { patch.customFields = JSON.parse(req.body.customFields); } catch { delete patch.customFields; }

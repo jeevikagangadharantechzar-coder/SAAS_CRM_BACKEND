@@ -132,6 +132,36 @@ export const canActOnRecord = async (req, ownerId, recordManagerId = null) => {
   return (ids || []).some((id) => String(id) === owner);
 };
 
+/**
+ * True when a save would remove (drop or flag isDeleted) any file the record
+ * currently has. Used to stop team managers deleting attachments/images —
+ * managers never delete anything. Files are matched by _id, else by path.
+ */
+export const removesAnyFile = (beforeFiles = [], afterFiles = []) => {
+  const pathOf = (f) => String((typeof f === "string" ? f : f?.path) || "").replace(/^\/+/, "");
+  const byId = new Map();
+  const byPath = new Map();
+  for (const f of afterFiles || []) {
+    if (!f) continue;
+    if (f._id) byId.set(String(f._id), f);
+    if (pathOf(f)) byPath.set(pathOf(f), f);
+  }
+  return (beforeFiles || [])
+    .filter((f) => f && !f.isDeleted && !f.deletedAt)
+    .some((f) => {
+      const now = (f._id && byId.get(String(f._id))) || byPath.get(pathOf(f));
+      return !now || !!now.isDeleted;
+    });
+};
+
+/**
+ * File access (preview / download) for a lead or deal file. Anyone who may
+ * work on the record may open its files: Admin, the assignee, their team
+ * manager, or the manager the Admin attached to that one record.
+ */
+export const canOpenRecordFiles = (req, record, ownerField) =>
+  canActOnRecord(req, record?.[ownerField], record?.manager);
+
 /** Is `userId` an assignee the logged-in manager may pick (an active member of their team)? */
 export const isAssignableTeamMember = async (req, userId) => {
   if (!userId || !mongoose.Types.ObjectId.isValid(String(userId))) return false;

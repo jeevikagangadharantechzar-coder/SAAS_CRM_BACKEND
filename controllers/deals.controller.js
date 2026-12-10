@@ -30,6 +30,7 @@ import {
   isAssignableTeamMember,
   actorTitle,
   resolveRecordManager,
+  removesAnyFile,
 } from "../services/team.service.js";
 
 // Deals the logged-in user may see: everything with "View All Deals" (Admin
@@ -852,6 +853,14 @@ export default {
         keptImages = (deal.images || []).map(normalizeAttachment).filter(Boolean);
       }
       updateFields.images = [...keptImages, ...(req.files?.images || []).map((f) => mapFileToAttachment(f, req.user._id))];
+
+      // Team managers can add files but never delete them (Admin / owner only).
+      if (
+        isManagerRequest(req) &&
+        (removesAnyFile(deal.attachments, keptAttachments) || removesAnyFile(deal.images, keptImages))
+      ) {
+        return res.status(403).json({ message: "Only the Admin can delete or trash records" });
+      }
 
       if (customFields !== undefined) {
         try {
