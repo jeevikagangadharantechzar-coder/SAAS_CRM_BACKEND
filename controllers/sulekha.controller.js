@@ -46,7 +46,7 @@ export default {
         email: email,
         companyName: name, // Fallback company name
         source: "Sulekha",
-        status: "Cold",
+        status: "New",
         assignTo: await pickNextAssignee(Lead, "lead"), // Settings → Lead Assignment rotation
         address: city,
         requirement: category,

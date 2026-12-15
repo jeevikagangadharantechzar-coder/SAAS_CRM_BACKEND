@@ -51,6 +51,8 @@ import catalogCategorySchema      from "../schemas/catalogCategorySchema.js";
 import catalogItemSchema          from "../schemas/catalogItemSchema.js";
 import leadTableConfigSchema      from "../schemas/leadTableConfigSchema.js";
 import assignmentConfigSchema     from "../schemas/assignmentConfigSchema.js";
+import incentiveSchema            from "../schemas/incentiveSchema.js";
+import incentiveSettingSchema     from "../schemas/incentiveSettingSchema.js";
 
 
 const MODEL_MAP = [
@@ -107,6 +109,8 @@ const MODEL_MAP = [
   ["CatalogItem",           catalogItemSchema],
   ["LeadTableConfig",       leadTableConfigSchema],
   ["AssignmentConfig",      assignmentConfigSchema],
+  ["Incentive",             incentiveSchema],
+  ["IncentiveSetting",      incentiveSettingSchema],
 ];
 
 /**
@@ -181,5 +185,7 @@ export function getTenantModels(conn) {
     CatalogItem:           conn.model("CatalogItem"),
     LeadTableConfig:       conn.model("LeadTableConfig"),
     AssignmentConfig:      conn.model("AssignmentConfig"),
+    Incentive:             conn.model("Incentive"),
+    IncentiveSetting:      conn.model("IncentiveSetting"),
   };
 }

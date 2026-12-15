@@ -57,6 +57,7 @@ import whatsappCloudRoutes from "./whatsappCloud.routes.js";
 import instagramRoutes from "./instagram.routes.js";
 import facebookRoutes from "./facebook.routes.js";
 import documentHubRoutes from "./documentHub.routes.js";
+import incentiveRoutes from "./incentive.routes.js";
 
 import publicRoutes from "./public.routes.js";
 import { protect } from "../middlewares/auth.middleware.js";
@@ -124,5 +125,6 @@ router.use("/whatsapp", whatsappCloudRoutes);
 router.use("/instagram", instagramRoutes);
 router.use("/facebook", facebookRoutes);
 router.use("/document-hub", documentHubRoutes);
+router.use("/incentives", incentiveRoutes);
 
 export default router;

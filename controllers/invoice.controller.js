@@ -14,6 +14,8 @@ import { sendNotification, sendNotificationToAdmins } from "../services/notifica
 import { hasRolePermission } from "../middlewares/auth.middleware.js";
 import DocumentAssignmentLegacy from "../models/schemas/documentAssignmentSchema.js";
 import { propagateClientDetails, invoiceToDealFields, invoiceDealIds } from "../services/dealContactSync.service.js";
+// Sales Incentives module — auto-creates / cancels incentives on paid-status changes (never throws)
+import { onInvoiceStatusChange, onInvoicesDeleted } from "../services/incentive.service.js";
 
 // Push client details typed on an invoice to its deal(s) and every invoice/proposal of
 // that deal. Never fails the invoice request — errors are only logged.
@@ -198,6 +200,7 @@ export default {
       const newInvoice = new Invoice(invoiceFields);
       await newInvoice.save();
       await syncInvoiceClientToDeals(req, newInvoice.items, invoiceToDealFields(newInvoice));
+      await onInvoiceStatusChange(req, newInvoice, null); // created straight as paid → incentive
       res.status(201).json({ message: "Invoice created successfully", invoice: newInvoice });
       notifyUser(String(req.user._id), "invoice_updated", { invoiceId: String(newInvoice._id), action: "created" });
 
@@ -223,7 +226,8 @@ export default {
       const Invoice = getInvoice(req);
       const invoice = await Invoice.findById(req.params.id)
         .populate("assignTo", "firstName lastName email")
-        .populate("items.deal", "dealName value stage companyName email address country phoneNumber");
+        .populate("items.deal", "dealName value stage companyName email address country phoneNumber")
+        .populate("statusHistory.changedBy", "firstName lastName"); // "who" in the Activity tab
       if (!invoice) return res.status(404).json({ message: "Invoice not found" });
       res.status(200).json(invoice);
     } catch (error) { res.status(500).json({ error: error.message }); }
@@ -391,6 +395,9 @@ export default {
       if (updated && Object.keys(changedClient).length)
         await syncInvoiceClientToDeals(req, updated.items, invoiceToDealFields(changedClient));
 
+      // Became paid → incentive created; left paid → incentive cancelled / flagged
+      await onInvoiceStatusChange(req, updated, currentStatus);
+
       res.status(200).json(updated);
       try {
         notifyUser(String(req.user._id), "invoice_updated", { invoiceId: String(updated._id), action: "updated", status: updateData.status });
@@ -426,6 +433,7 @@ export default {
       if (!invoice) return res.status(404).json({ message: "Invoice not found" });
       await softDeleteInvoiceAssignments(req, [invoice._id]);
       await Invoice.findByIdAndDelete(req.params.id);
+      await onInvoicesDeleted(req, [invoice._id]);
       res.status(200).json({ message: "Invoice deleted successfully" });
     } catch (error) { res.status(500).json({ error: error.message }); }
   },
@@ -443,6 +451,7 @@ export default {
       if (toDelete.length === 0) return res.status(404).json({ success: false, message: "No invoices found to delete" });
       await softDeleteInvoiceAssignments(req, toDelete.map((inv) => inv._id));
       const result = await Invoice.deleteMany(query);
+      await onInvoicesDeleted(req, toDelete.map((inv) => inv._id));
       res.status(200).json({ success: true, message: `${result.deletedCount} invoice(s) deleted successfully`, deletedCount: result.deletedCount });
     } catch (error) {
       console.error("Bulk delete invoices error:", error);

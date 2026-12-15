@@ -60,6 +60,11 @@ const permissionsSchema = new mongoose.Schema(
     // name, so "Sales Manager", "Finance Manager", ... all work the same way.
     // See services/team.service.js.
     team_manager:             { type: Boolean, default: false },
+    // Sales Incentives module — see every incentive + analysis, change stages,
+    // record payouts, edit % / amount. Admin always has it; typically given
+    // to Finance. Without it, Sales users still see their own (read-only)
+    // and team managers their team's (read-only).
+    incentives:               { type: Boolean, default: false },
   },
   { _id: false }
 );

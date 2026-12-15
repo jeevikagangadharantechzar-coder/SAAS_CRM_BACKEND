@@ -240,7 +240,7 @@ export default {
                   source: "IndiaMART",
                   sourceId: uniqueQueryId,
                   companyName: record.SENDER_COMPANY || record.SENDER_NAME || "Individual",
-                  status: "Cold",
+                  status: "New",
                   notes: `Product: ${record.QUERY_PRODUCT_NAME || "N/A"}\nMessage: ${record.QUERY_MESSAGE || "No message provided"}`,
                 };
 

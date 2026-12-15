@@ -9,6 +9,7 @@ import MassEmailLegacy from "../models/massEmail.model.js";
 import DealNoteLegacy  from "../models/dealNote.model.js";
 import UserLegacy      from "../models/user.model.js";
 import { attachPersonRoles } from "../services/team.service.js";
+import { dealIncentiveEvents, describeHistory } from "../services/incentive.service.js";
 
 const getModels = (req) => {
   if (req.tenantDB) return getTenantModels(req.tenantDB);
@@ -295,6 +296,21 @@ export default {
             });
           }
         });
+      }
+
+      // Sales incentives on this deal's paid invoices (created, paid, on hold, ...)
+      try {
+        for (const { incentive, h } of await dealIncentiveEvents(req, dealId)) {
+          events.push({
+            type: "invoice_incentive",
+            description: describeHistory(h, incentive),
+            performedBy: h.by?._id ? asPerson(h.by) : { id: null, name: "System" },
+            timestamp: h.at,
+            incentiveId: incentive._id,
+          });
+        }
+      } catch (incErr) {
+        console.error("Deal activity: incentive events error:", incErr);
       }
 
       // Newest first — most recent event (e.g. "Deal Won") at the top,

@@ -473,7 +473,7 @@ export default {
             phoneNumber: fieldMap["Phone Number"] || fieldMap["Phone"] || "N/A",
             companyName: fieldMap["Company Name"] || fieldMap["Company"] || integration.organizationName || "LinkedIn Org",
             source: "LinkedIn",
-            status: "Cold",
+            status: "New",
             linkedinLeadId,
             linkedinCampaignId: element.campaign || "",
             assignTo: await pickNextAssignee(Lead, "lead"), // Settings → Lead Assignment rotation
@@ -635,7 +635,7 @@ export const processLinkedInLeadWebhook = async (req, res) => {
       phoneNumber: fieldMap["Phone Number"] || fieldMap["Phone"] || "N/A",
       companyName: fieldMap["Company Name"] || fieldMap["Company"] || integration.organizationName || "LinkedIn Org",
       source: "LinkedIn",
-      status: "Cold",
+      status: "New",
       linkedinLeadId,
       linkedinCampaignId: leadData.campaign || "",
       assignTo: await pickNextAssignee(Lead, "lead"), // Settings → Lead Assignment rotation
