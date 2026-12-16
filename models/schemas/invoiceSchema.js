@@ -75,7 +75,9 @@ const invoiceSchema = new mongoose.Schema(
     // re-fetching a live rate (which fluctuates) on every page load
     totalPreferredCurrencyValue: { type: Number, default: null },
 
-    // Document title printed in the PDF header — label only, same format/logic for all
+    // Document title printed in the PDF header — label only, same format/logic for all.
+    // Set on every save from the status / the user's choice (utils/invoiceType.js);
+    // plain "Invoice" is no longer offered and only remains for old records.
     invoiceType: {
       type: String,
       enum: ["Invoice", "Performa Invoice", "Credit Note", "Service Invoice"],

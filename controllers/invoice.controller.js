@@ -12,6 +12,7 @@ import SettingsLegacy from "../models/Settings.js";
 import { sendEmailWithAttachments } from "../utils/gmailService.js";
 import { sendNotification, sendNotificationToAdmins } from "../services/notificationService.js";
 import { hasRolePermission } from "../middlewares/auth.middleware.js";
+import { resolveInvoiceType } from "../utils/invoiceType.js";
 import DocumentAssignmentLegacy from "../models/schemas/documentAssignmentSchema.js";
 import { propagateClientDetails, invoiceToDealFields, invoiceDealIds } from "../services/dealContactSync.service.js";
 // Sales Incentives module — auto-creates / cancels incentives on paid-status changes (never throws)
@@ -177,6 +178,7 @@ export default {
       if (total < 0) total = 0;
 
       const invoiceFields = { items: formattedItems, subtotal, tax, taxType, taxAmount, discountValue, discountType, discount, total, currency, assignTo, dueDate, status, createdBy: req.user._id, ...rest };
+      invoiceFields.invoiceType = resolveInvoiceType({ requested: rest.invoiceType, toStatus: status });
 
       if (PAID_FAMILY.includes(status)) {
         const payment = Math.min(Math.max(Number(paymentReceivedNow) || 0, 0), total);
@@ -327,6 +329,9 @@ export default {
 
       const currentStatus = invoice.status;
       const newStatus = status || currentStatus;
+      updateData.invoiceType = resolveInvoiceType({
+        requested: rest.invoiceType, current: invoice.invoiceType, fromStatus: currentStatus, toStatus: newStatus,
+      });
 
       if (PAID_FAMILY.includes(newStatus)) {
         // Cumulative amount collected so far carries over between paid/partially_paid.
