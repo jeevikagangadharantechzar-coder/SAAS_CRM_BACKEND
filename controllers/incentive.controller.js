@@ -1,4 +1,5 @@
 import * as svc from "../services/incentive.service.js";
+import * as mgr from "../services/managerIncentive.service.js";
 
 /**
  * Sales Incentives module — thin HTTP layer over services/incentive.service.js.
@@ -21,6 +22,16 @@ export default {
   getSettings: handle((req) => svc.getSettings(req)),
   updateCompanyPercent: handle((req) => svc.updateCompanyPercent(req, req.body || {})),
   updateUserPercent: handle((req) => svc.updateUserPercent(req, req.params.userId, req.body || {})),
+
+  getManagerSettings: handle((req) => mgr.getManagerSettings(req)),
+  updateManagerPercent: handle((req) => mgr.updateManagerPercent(req, req.body || {})),
+  updateOneManagerPercent: handle((req) => mgr.updateOneManagerPercent(req, req.params.userId, req.body || {})),
+
+  // Manager incentives (monthly) — incentives permission → all, manager → own
+  listManagers: handle((req) => mgr.listManagerIncentives(req, req.query)),
+  getManagerOne: handle((req) => mgr.getManagerIncentive(req, req.params.id)),
+  changeManagerStatus: handle((req) => mgr.changeManagerStatus(req, req.params.id, req.body || {})),
+  updateManagerPayment: handle((req) => mgr.updateManagerPayment(req, req.params.id, req.body || {})),
 
   // Reading — scoped (all / team / own)
   list: handle((req) => svc.listIncentives(req, req.query)),

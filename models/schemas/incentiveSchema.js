@@ -4,8 +4,8 @@ import mongoose from "mongoose";
  * Sales incentive — one record per paid invoice (invoices carry one deal).
  *
  * Created automatically when an invoice becomes fully paid: the deal's
- * assignee (a "Sales" role user) gets their incentive % of the invoice grand
- * total (with tax). The amount is frozen in the tenant currency at that moment.
+ * assignee (a "Sales" role user) gets their incentive % of the invoice amount
+ * without tax. The amount is frozen in the tenant currency at that moment.
  *
  * Stages: pending → paid | on_hold | rejected.  "cancelled" is set only by the
  * system (invoice no longer paid / deleted before the incentive was paid out).
@@ -62,8 +62,10 @@ const incentiveSchema = new mongoose.Schema(
     // Where the % came from when created: the company % or a custom one
     percentSource: { type: String, enum: ["company", "custom", "manual"], default: "company" },
 
-    // Invoice grand total (with tax) in the invoice currency
+    // Invoice amount without tax (after discount) in the invoice currency
     baseAmount: { type: Number, default: 0 },
+    // false = made before tax was left out: baseAmount is then the total with tax
+    taxExcluded: { type: Boolean, default: false },
     amount: { type: Number, default: 0 },          // incentive, invoice currency
     currency: { type: String, default: "" },       // invoice currency
     tenantCurrency: { type: String, default: "" },

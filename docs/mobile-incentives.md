@@ -13,7 +13,8 @@ All paths are relative to the API base the app already uses (the same one in fro
 
 1. The Admin sets a **company incentive %** in Users & Roles. Each user with the **Sales** role follows it or has their own custom %.
 2. When an invoice becomes **fully paid**, the system automatically creates an **Incentive** for the sales person assigned to that invoice's **deal**.
-   - The amount is % × the invoice grand total (with tax).
+   - The amount is % × the invoice amount **without tax** (after discount). Example: price 10,000 + 18% tax = total 11,800. At 10% the incentive is 1,000, not 1,180.
+   - The server calculates it. The app should not calculate it from the invoice total.
    - It is frozen in the tenant currency at that moment.
 3. Users with the **"Manage Incentives"** role permission (Admin always; typically Finance) move it through stages and record the payout.
 
@@ -38,13 +39,13 @@ When the method is `other`, the payment may also have `otherName`, the name type
 | user | sees | can change |
 |---|---|---|
 | Role has `permissions.incentives` (Admin always) | every incentive + analysis | yes |
-| Team manager (`permissions.team_manager`) | their team's | no |
+| Team manager (`permissions.team_manager`) | **not** the team's incentives; only their own monthly incentive (section 3) | no |
 | Sales role | their own | no |
 | anyone else | nothing (empty list) | no |
 
 **What the mobile app needs:**
 - **Sales:** a "My Incentives" screen (list + detail) and the dashboard numbers.
-- **Managers:** the same screens show their team's incentives.
+- **Managers:** a "My Incentive" screen with only their own monthly incentive (section 3). Don't show them the sales persons' incentive list, totals or analysis.
 - **Managing** (stages and payments) can stay web-only for now. Endpoints are listed in 2.6 in case you add it.
 
 When to show the menu entry: the plan includes invoices (`planFeatures.invoices !== false`) **and** the user is one of:
@@ -89,11 +90,12 @@ Dashboard card data.
 }
 ```
 
-- `scope` is `own`, `team` or `all`.
+- `scope` is `own` or `all`.
+- For a team manager this returns zeros. Use `GET /incentives/managers` (3.1) for their dashboard card.
 - `earned` = pending + paid + on hold. Rejected and cancelled are not counted.
 - `outstanding` = pending + on hold.
-- `byPerson` is a list for team/all scope and `null` for own.
-- `potential` is what the sales person will earn once their unpaid invoices are paid (see 2.5). It is `null` for team/all scope. Show it as "Waiting on client payment", separate from `earned`.
+- `byPerson` is a list for all scope and `null` for own.
+- `potential` is what the sales person will earn once their unpaid invoices are paid (see 2.5). It is `null` for all scope. Show it as "Waiting on client payment", separate from `earned`.
 
 ### 2.2 `GET /incentives`
 
@@ -107,7 +109,7 @@ The paged list.
 | `search` | invoice number or deal name |
 | `from` / `to` | `YYYY-MM-DD`, filters on the invoice paid date |
 | `tz` | minutes between UTC and the phone's time, same sign as JavaScript `getTimezoneOffset()` (India = `-330`). Send it with `from`/`to` so a day means the user's day |
-| `salesPerson` | user id (team/all scope only) |
+| `salesPerson` | user id (all scope only) |
 | `method` | payment method |
 | `sort` | `newest` (default), `oldest`, `amount` |
 | `page` | page number |
@@ -149,8 +151,9 @@ The same shape is used in the list, by-invoice and detail responses.
   "salesPerson": { "_id": "...", "firstName": "Ravi", "lastName": "K", "email": "...", "profileImage": "...", "status": "Active" },
   "percentage": 10,
   "percentSource": "company",
-  "baseAmount": 11800, "amount": 1180, "currency": "INR",
-  "tenantCurrency": "INR", "tenantBaseAmount": 11800, "tenantAmount": 1180,
+  "baseAmount": 10000, "amount": 1000, "currency": "INR",
+  "tenantCurrency": "INR", "tenantBaseAmount": 10000, "tenantAmount": 1000,
+  "taxExcluded": true,
   "invoicePaidAt": "2026-12-01T10:00:00Z",
   "status": "paid",
   "statusNote": "",
@@ -161,6 +164,7 @@ The same shape is used in the list, by-invoice and detail responses.
 }
 ```
 
+- `baseAmount` / `tenantBaseAmount` is the invoice amount the % was taken from. `taxExcluded: true` means it is without tax. Older incentives have `false`: their amount was taken from the total with tax and does not change. Label it "Invoice amount (without tax)" or "Invoice amount (with tax)".
 - `percentSource` is `company`, `custom` or `manual` (changed by hand).
 - If the sales person's account was deleted, `salesPerson` still has `_id` and the saved full name in `firstName` (with an empty `lastName`), plus `deleted: true`. Show the name as usual; there is no email or profile image.
 - `payment` is `null` unless the incentive is paid. For a paid one, show how long it took: calendar days from `invoicePaidAt` to `payment.paidOn`, e.g. "After 6 days".
@@ -175,7 +179,7 @@ The detail screen. Returns the row above plus:
 - `invoiceInfo`: `{ _id, invoiceNumber, total, currency, status, paidAt }`, or `null` if the invoice was deleted.
 - `dealInfo`: `{ _id, dealName, stage }`, or `null`.
 - `paymentRecordedBy`, `paymentRecordedAt`
-- `canSeeHistory`: `false` for a sales person looking at their own incentive. `history` is then an empty list: hide the whole History section.
+- `canSeeHistory`: `true` only for Admin and users with `permissions.incentives`. It is `false` for sales persons and team managers. `history` is then an empty list: hide the whole History section.
 - `history[]`, newest first: `{ action, fromStatus, toStatus, note, changes, at, by, description }`.
   - `by` is the person's name, or `"System"`.
   - `description` is ready to display, e.g. "Incentive of INR 1,180.00 paid to Ravi K on Invoice #TZI-0001 via UPI".
@@ -204,7 +208,7 @@ If the user can't see the incentive, the server returns **404**.
   - `top` and `growth` are `null` for a sales person, or when `salesPerson` is given.
 - `GET /incentives/analysis?from&to&salesPerson`
   - returns `{ scope, currency, totals, byStatus, byMonth: [{ month: "2026-12", earned, paid, count }] }`;
-  - plus `byPerson` for team/all scope;
+  - plus `byPerson` for all scope;
   - plus `byMethod` for all scope.
 - `GET /incentives/invoice/:invoiceId` returns `{ canManage, incentives: [row + events[]] }`. Use it on an invoice detail screen if the app has one.
 - `GET /incentives/invoice-map` returns `{ invoiceId: { _id, status, tenantAmount, tenantCurrency, percentage, salesPerson, needsReview } }`. Use it for an icon in an invoice list.
@@ -234,7 +238,113 @@ The % settings (`/incentives/settings...`) are Admin-only and web-only.
 
 ---
 
-## 3. Notifications
+## 3. Manager incentive (new)
+
+A team manager also earns an incentive: a % of **all paid invoices of their team**, added up per month. The team members keep their own full incentive.
+
+Example: in December the team's paid invoices are 10,000 + 20,000 + 30,000 = 60,000 (after discount, without tax). At 2% the manager gets 1,200 for December.
+
+- There is one record per manager per month. The month is the one the client paid in (India time).
+- The Admin sets one % for all managers, and can give a manager their own %.
+- The % and the member's manager are fixed at the moment the invoice is paid. One month can therefore hold invoices with different percentages.
+- While the month is running, the amount grows. It can be paid out only after the month is over.
+- These records are separate from section 2. They are not in `GET /incentives`, the totals, the export or the analysis.
+
+**Who sees what**
+
+| user | sees | can change |
+|---|---|---|
+| Role has `permissions.incentives` (Admin always) | every manager's months | yes |
+| Team manager | their own months | no |
+| anyone else, including Sales | nothing (empty list, 404 on detail) | no |
+
+**Stages to show**
+
+| show | when |
+|---|---|
+| Running | `running` is `true` (its `status` is `pending`) |
+| Pending | `status` is `pending` and `running` is `false` |
+| Paid / On Hold / Rejected | `status` is `paid` / `on_hold` / `rejected` |
+
+There is no `cancelled` here. If an invoice stops being paid before the payout, it is taken out of the month. If it happens after the payout, the invoice stays in the month with `reversed: true`, and the month gets `needsReview: true`.
+
+### 3.1 `GET /incentives/managers`
+
+All query parameters are optional:
+
+| param | values |
+|---|---|
+| `month` | `YYYY-MM` |
+| `status` | `running`, `pending`, `paid`, `on_hold`, `rejected`, `needs_review` |
+| `manager` | user id (only for users who see all) |
+| `page` / `limit` | default 25 per page, max 200 |
+
+```json
+{
+  "scope": "own",
+  "canManage": false,
+  "currency": "INR",
+  "currentMonth": "2026-12",
+  "page": 1, "limit": 25, "total": 3, "pages": 1,
+  "byStage": {
+    "running": { "count": 1, "amount": 1200 },
+    "pending": { "count": 1, "amount": 3110 },
+    "paid": { "count": 1, "amount": 2000 },
+    "on_hold": { "count": 0, "amount": 0 },
+    "rejected": { "count": 0, "amount": 0 }
+  },
+  "needsReview": 0,
+  "months": ["2026-12", "2026-11", "2026-10"],
+  "managers": [],
+  "rows": [
+    {
+      "_id": "...",
+      "manager": { "_id": "...", "firstName": "Mo", "lastName": "G", "email": "...", "profileImage": "...", "status": "Active", "deleted": false },
+      "month": "2026-12",
+      "running": true,
+      "currency": "INR",
+      "invoiceCount": 3,
+      "teamAmount": 60000,
+      "amount": 1200,
+      "percentages": [2],
+      "status": "pending",
+      "statusNote": "",
+      "payment": null,
+      "needsReview": false,
+      "reviewReason": ""
+    }
+  ]
+}
+```
+
+- `scope` is `own`, `all` or `none`.
+- `teamAmount` is the total of the team's paid invoices, after discount and without tax. `amount` is the manager's incentive.
+- `percentages` usually has one value. Show several as "2%, 2.5%".
+- `byStage` and `needsReview` follow the `month` and `manager` filters, but not `status`.
+- `months` and `managers` are the choices for the filters. `managers` is empty for a manager looking at their own.
+- `payment` has the same shape as in 2.3.
+
+### 3.2 `GET /incentives/managers/:id`
+
+The row above plus:
+
+- `members`: `[{ _id, name, invoiceCount, teamAmount, amount }]`, what came from each team member, highest first.
+- `invoices`: `[{ invoice, invoiceNumber, deal, dealName, member, memberName, paidAt, baseAmount, percentage, amount, reversed }]`, newest first. Mark the ones with `reversed: true` as "No longer paid".
+- `paymentRecordedBy`: name.
+- `canManage`, `canSeeHistory`, `history[]`: as in 2.4. The manager gets `canSeeHistory: false`, so hide the History section.
+
+### 3.3 Managing (only if you build it)
+
+These need `permissions.incentives` (or Admin). Everyone else gets **403**, or **404** if they can't see the record.
+
+- **`PATCH /incentives/managers/:id/status`**: body `{ status, note?, payment? }`, with the same rules as in 2.6. A running month can't be changed (400).
+- **`PATCH /incentives/managers/:id/payment`**: edit the payment details while the month is `paid`.
+
+Both return the detail (3.2). There is no "change amount" and no bulk payment for manager months.
+
+---
+
+## 4. Notifications
 
 All incentive notifications use type `invoice`. Their meta looks like this:
 
@@ -253,11 +363,28 @@ All incentive notifications use type `invoice`. Their meta looks like this:
 | `incentive_edited` | Incentive Updated | sales person |
 | `incentive_review` | Incentive Needs Review | Admins |
 
-**On tap:** if `meta.incentiveId` exists, open the incentive detail (`GET /incentives/:id`). Check this **before** the existing `invoiceId` handling.
+Manager incentives have `managerIncentiveId` in place of `incentiveId`:
+
+```json
+{ "managerIncentiveId": "...", "event": "manager_incentive_paid", "incentive": true }
+```
+
+| `meta.event` | title | sent to |
+|---|---|---|
+| `manager_incentive_paid` | Incentive Paid | the manager |
+| `manager_incentive_rejected` | Incentive Rejected | the manager |
+| `manager_incentive_on_hold` | Incentive On Hold | the manager |
+| `manager_incentive_review` | Incentive Needs Review | Admins |
+
+A manager gets no notification for each invoice that is added to the month.
+
+**On tap**, check these **before** the existing `invoiceId` handling:
+- `meta.managerIncentiveId` exists: open the manager incentive detail (`GET /incentives/managers/:id`).
+- `meta.incentiveId` exists: open the incentive detail (`GET /incentives/:id`).
 
 ---
 
-## 4. Deal activity timeline
+## 5. Deal activity timeline
 
 The deal activity response can now include entries like this:
 
@@ -277,9 +404,16 @@ The deal activity response can now include entries like this:
 
 ---
 
-## 5. Changes for team managers (files), unchanged from before
+## 6. Changes for team managers (files and invoices)
 
 - **Leads and deals:** on their team's and attached records, managers can view, preview, download and upload attachments and images. They **cannot delete** a saved file: the update returns **403** "Only the Admin can delete or trash records". Hide the delete button on saved files for managers.
+- **Invoices (new):** managers now see only these invoices, the same rule as deals:
+  - invoices of their team;
+  - invoices of a deal the Admin attached to them;
+  - their own (assigned to or created by them).
+  - A manager can **only view** an invoice that is not their own. It has `readOnly: true` in `GET /invoices/getInvoice`, `GET /invoices/getSingle/:id` and `GET /deals/:id/invoices`. Hide Edit, Delete, status change and Send to Email; keep Preview and Download.
+  - If the app still tries: changing, deleting or emailing it returns **403**. Opening or downloading an invoice outside this list returns **404**.
+  - A manager whose role has `permissions.invoices_view_all` still sees every invoice, without `readOnly`. Nothing changes for other roles.
 - **Document Hub:** managers see their team's documents. They can open them, mark them viewed and comment, but cannot delete them.
 - **New lead/deal timeline types:**
   - `image_uploaded`: "Image uploaded: photo.jpg"
@@ -288,13 +422,16 @@ The deal activity response can now include entries like this:
 
 ---
 
-## 6. Checklist
+## 7. Checklist
 
 - [ ] "Incentives" menu entry, following the visibility rule in section 1.
 - [ ] List screen (`GET /incentives`): stage filter chips and totals.
 - [ ] Detail screen (`GET /incentives/:id`): payment info, and history only when `canSeeHistory` is `true`.
 - [ ] Dashboard card (`GET /incentives/summary`), with "Waiting on client payment" from `potential` for sales persons.
-- [ ] Notification tap with `meta.incentiveId` opens the detail.
+- [ ] Managers: only a "My Incentive" screen (`GET /incentives/managers`) and its detail screen (`GET /incentives/managers/:id`).
+- [ ] Managers: dashboard card from `GET /incentives/managers`: this month so far (`byStage.running`), paid out, outstanding and their months.
+- [ ] Notification tap with `meta.incentiveId` opens the incentive detail; with `meta.managerIncentiveId` it opens the manager incentive detail.
 - [ ] Deal timeline shows `invoice_incentive`.
 - [ ] Remove anything built against the old `/users/my-incentives`, if you started on it.
 - [ ] Managers: no delete button on saved files; handle 403.
+- [ ] Managers: hide Edit, Delete, status change and Send to Email on invoices with `readOnly: true`.

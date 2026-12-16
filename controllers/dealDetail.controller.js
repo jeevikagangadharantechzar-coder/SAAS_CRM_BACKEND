@@ -10,6 +10,7 @@ import DealNoteLegacy  from "../models/dealNote.model.js";
 import UserLegacy      from "../models/user.model.js";
 import { attachPersonRoles } from "../services/team.service.js";
 import { dealIncentiveEvents, describeHistory } from "../services/incentive.service.js";
+import { markReadOnly } from "../services/invoiceAccess.service.js";
 
 const getModels = (req) => {
   if (req.tenantDB) return getTenantModels(req.tenantDB);
@@ -448,7 +449,7 @@ export default {
         .populate("lastUpdatedBy", "firstName lastName")
         .populate("items.deal", "dealName value stage")
         .sort({ createdAt: -1 });
-      res.status(200).json(invoices);
+      res.status(200).json(markReadOnly(req, invoices));
     } catch (err) {
       console.error("Get deal invoices error:", err);
       res.status(500).json({ message: err.message });

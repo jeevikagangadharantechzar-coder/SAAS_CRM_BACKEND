@@ -16,6 +16,8 @@ import DocumentAssignmentLegacy from "../models/schemas/documentAssignmentSchema
 import { propagateClientDetails, invoiceToDealFields, invoiceDealIds } from "../services/dealContactSync.service.js";
 // Sales Incentives module — auto-creates / cancels incentives on paid-status changes (never throws)
 import { onInvoiceStatusChange, onInvoicesDeleted } from "../services/incentive.service.js";
+// Team managers: see their team's invoices (same rule as deals), change only their own
+import { isTeamInvoiceUser, teamInvoiceFilter, markReadOnly, viewDenied, changeDenied } from "../services/invoiceAccess.service.js";
 
 // Push client details typed on an invoice to its deal(s) and every invoice/proposal of
 // that deal. Never fails the invoice request — errors are only logged.
@@ -224,12 +226,14 @@ export default {
   getInvoiceById: async (req, res) => {
     try {
       const Invoice = getInvoice(req);
+      const denied = await viewDenied(req, Invoice, req.params.id);
+      if (denied) return res.status(denied.status).json({ message: denied.message, error: denied.message });
       const invoice = await Invoice.findById(req.params.id)
         .populate("assignTo", "firstName lastName email")
         .populate("items.deal", "dealName value stage companyName email address country phoneNumber")
         .populate("statusHistory.changedBy", "firstName lastName"); // "who" in the Activity tab
       if (!invoice) return res.status(404).json({ message: "Invoice not found" });
-      res.status(200).json(invoice);
+      res.status(200).json(markReadOnly(req, invoice));
     } catch (error) { res.status(500).json({ error: error.message }); }
   },
 
@@ -248,15 +252,16 @@ export default {
       }
       // Admin and roles with "View All Invoices" see everything; any other
       // role (route already requires "invoices") sees invoices assigned to or
-      // created by them.
-      if (!hasRolePermission(req, "invoices_view_all"))
+      // created by them. Team managers also see their team's.
+      if (isTeamInvoiceUser(req)) Object.assign(filter, await teamInvoiceFilter(req));
+      else if (!hasRolePermission(req, "invoices_view_all"))
         filter.$or = [{ assignTo: req.user._id }, { createdBy: req.user._id }];
 
       const invoices = await Invoice.find(filter)
         .populate("assignTo", "firstName lastName email")
         .populate("items.deal", "dealName value stage")
         .sort({ createdAt: -1 });
-      res.status(200).json(invoices);
+      res.status(200).json(markReadOnly(req, invoices));
     } catch (error) {
       console.error("Error fetching invoices:", error);
       res.status(500).json({ error: "Internal server error" });
@@ -266,6 +271,8 @@ export default {
   updateInvoice: async (req, res) => {
     try {
       const Invoice = getInvoice(req);
+      const denied = await changeDenied(req, Invoice, req.params.id);
+      if (denied) return res.status(denied.status).json({ message: denied.message, error: denied.message });
       const invoice = await Invoice.findById(req.params.id);
       if (!invoice) return res.status(404).json({ message: "Invoice not found" });
 
@@ -429,6 +436,8 @@ export default {
   deleteInvoice: async (req, res) => {
     try {
       const Invoice = getInvoice(req);
+      const denied = await changeDenied(req, Invoice, req.params.id);
+      if (denied) return res.status(denied.status).json({ message: denied.message, error: denied.message });
       const invoice = await Invoice.findById(req.params.id);
       if (!invoice) return res.status(404).json({ message: "Invoice not found" });
       await softDeleteInvoiceAssignments(req, [invoice._id]);
@@ -464,6 +473,8 @@ export default {
       const invoiceId = req.params.id;
       if (!mongoose.Types.ObjectId.isValid(invoiceId)) return res.status(400).json({ error: "Invalid invoice ID" });
       const Invoice = getInvoice(req);
+      const denied = await viewDenied(req, Invoice, invoiceId);
+      if (denied) return res.status(denied.status).json({ message: denied.message, error: denied.message });
       const invoice = await Invoice.findById(invoiceId)
         .populate("assignTo", "firstName lastName email")
         .populate("items.deal", "dealName value stage email companyName address country phoneNumber");
@@ -504,6 +515,8 @@ export default {
       const { fromEmail, toEmail } = req.body;
       if (!mongoose.Types.ObjectId.isValid(id)) return res.status(400).json({ error: "Invalid invoice ID" });
       const Invoice = getInvoice(req);
+      const denied = await changeDenied(req, Invoice, id);
+      if (denied) return res.status(denied.status).json({ message: denied.message, error: denied.message });
       const invoice = await Invoice.findById(id).populate("items.deal", "dealName email value stage companyName address country phoneNumber");
       if (!invoice) return res.status(404).json({ error: "Invoice not found" });
 
@@ -625,7 +638,7 @@ export default {
     try {
       const Invoice = getInvoice(req);
       const now = new Date(); const oneMonthAgo = new Date(); oneMonthAgo.setMonth(now.getMonth() - 1);
-      const invoices = await Invoice.find({ createdAt: { $gte: oneMonthAgo, $lte: now } })
+      const invoices = await Invoice.find({ createdAt: { $gte: oneMonthAgo, $lte: now }, ...(isTeamInvoiceUser(req) ? await teamInvoiceFilter(req) : {}) })
         .sort({ createdAt: -1 }).populate("assignTo", "firstName lastName email");
       res.status(200).json(invoices);
     } catch (err) { res.status(500).json({ error: err.message }); }
@@ -634,7 +647,7 @@ export default {
   getPendingInvoices: async (req, res) => {
     try {
       const Invoice = getInvoice(req);
-      const invoices = await Invoice.find({ status: { $in: ["unpaid"] } })
+      const invoices = await Invoice.find({ status: { $in: ["unpaid"] }, ...(isTeamInvoiceUser(req) ? await teamInvoiceFilter(req) : {}) })
         .sort({ createdAt: -1 }).limit(5).populate("assignTo", "firstName lastName email");
       res.status(200).json(invoices);
     } catch (err) { res.status(500).json({ error: err.message }); }

@@ -1,10 +1,10 @@
 import mongoose from "mongoose";
 import { getTenantModels } from "../models/tenant/index.js";
 import { getConversionRate } from "./currencyService.js";
-import { isManagerUser, getTeamMemberIds } from "./team.service.js";
 import { sendNotification, sendNotificationToAdmins } from "./notificationService.js";
 import { hasRolePermission } from "../middlewares/auth.middleware.js";
 import { INCENTIVE_MANUAL_STATUSES, PAYMENT_METHODS } from "../models/schemas/incentiveSchema.js";
+import { addInvoiceToManager, removeInvoiceFromManager } from "./managerIncentive.service.js";
 
 /**
  * Sales Incentives module.
@@ -14,7 +14,7 @@ import { INCENTIVE_MANUAL_STATUSES, PAYMENT_METHODS } from "../models/schemas/in
  *
  *   When an invoice becomes fully PAID, its deal's assignee — if their role is
  *   "Sales" and their % > 0 — automatically gets an Incentive record:
- *   % × invoice grand total (with tax), frozen in the tenant currency.
+ *   % × invoice amount without tax (after discount), frozen in the tenant currency.
  *
  *   Users with the "incentives" permission (Admin always) move it through the
  *   stages pending → paid / on_hold / rejected and record the payout.
@@ -22,20 +22,20 @@ import { INCENTIVE_MANUAL_STATUSES, PAYMENT_METHODS } from "../models/schemas/in
  *   deleted) before the incentive was paid out. Already paid out → flagged
  *   needsReview instead.
  *
- *   Visibility: incentives permission → all; team manager → their team
- *   (read-only); everyone else → their own (read-only).
+ *   Visibility: incentives permission → all; everyone else → their own
+ *   (read-only). A team manager does not see the team's incentives.
  */
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
-const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
-const idOf = (v) => (v?._id ? String(v._id) : v ? String(v) : "");
-const fullName = (u) => `${u?.firstName || ""} ${u?.lastName || ""}`.trim();
+export const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+export const idOf = (v) => (v?._id ? String(v._id) : v ? String(v) : "");
+export const fullName = (u) => `${u?.firstName || ""} ${u?.lastName || ""}`.trim();
 /** Who did it — id + name, so the name survives the user being deleted. */
-const actor = (req) => ({ by: req.user?._id, byName: fullName(req.user) });
-const isValidId = (v) => mongoose.Types.ObjectId.isValid(String(v || ""));
+export const actor = (req) => ({ by: req.user?._id, byName: fullName(req.user) });
+export const isValidId = (v) => mongoose.Types.ObjectId.isValid(String(v || ""));
 
 export const getIncentiveModels = (req) => {
   const m = getTenantModels(req.tenantDB);
@@ -69,7 +69,7 @@ export const isSalesRole = (role) => String(role?.name || "").trim().toLowerCase
 export const canManageIncentives = (req) => hasRolePermission(req, "incentives");
 
 /** Save a change made by a person; someone else changed it meanwhile → clear message, nothing saved. */
-const saveChange = async (doc) => {
+export const saveChange = async (doc) => {
   try {
     await doc.save();
   } catch (err) {
@@ -177,7 +177,7 @@ const fillOldSnapshots = async (req) => {
 
 /* ───────────────────────── Settings (Admin) ───────────────────────── */
 
-const getSettingsDoc = async (IncentiveSetting) => {
+export const getSettingsDoc = async (IncentiveSetting) => {
   let doc = await IncentiveSetting.findOne({ key: "default" });
   if (!doc) {
     try {
@@ -226,7 +226,7 @@ export const getSettings = async (req) => {
   };
 };
 
-const parsePercent = (value) => {
+export const parsePercent = (value) => {
   if (value === "" || value === null || value === undefined) throw new HttpError(400, "Enter a percentage");
   const n = Number(value);
   if (!Number.isFinite(n) || n < 0 || n > 100) throw new HttpError(400, "Percentage must be between 0 and 100");
@@ -315,7 +315,7 @@ const notify = (userId, text, title, incentive, event, tenantDB) =>
     tenantDB
   ).catch((err) => console.error("Incentive notification error:", err));
 
-const money = (cur, n) => `${cur} ${(Number(n) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+export const money = (cur, n) => `${cur} ${(Number(n) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 /** Create (or bring back) the incentive for a newly paid invoice. */
 const createForPaidInvoice = async (req, invoice) => {
@@ -376,7 +376,7 @@ const createForPaidInvoice = async (req, invoice) => {
       ...calc,
       invoicePaidAt: invoice.paidAt || new Date(),
       status: "pending",
-      history: [{ action: "created", toStatus: "pending", note: `${percent}% of invoice total`, ...actor(req), at: new Date() }],
+      history: [{ action: "created", toStatus: "pending", note: `${percent}% of invoice amount without tax`, ...actor(req), at: new Date() }],
     });
     notify(
       person._id,
@@ -388,13 +388,41 @@ const createForPaidInvoice = async (req, invoice) => {
   }
 };
 
-const calculate = async (req, invoice, percent) => {
+/**
+ * What the client pays minus every tax, in the invoice currency. Worked out
+ * from the saved total, so discounts and a hand-edited price are respected.
+ * Tax can sit in two places:
+ *   • the invoice's own tax (a % or a fixed amount) on top of the price
+ *   • product tax: a deal's catalog items carry their tax inside their line amount
+ */
+export const amountWithoutTax = (invoice) => {
+  const total = Number(invoice.total) || 0;
+  const tax = Math.max(Number(invoice.tax) || 0, 0);
+  let net = total;
+  // A tax value can be left on an invoice saved as "no tax": then the total is just the price
+  const onTop = tax > 0 && Math.abs(total - ((Number(invoice.subtotal) || 0) - (Number(invoice.discount) || 0))) > 0.01;
+  if (onTop) net = invoice.taxType === "percentage" ? total / (1 + tax / 100) : Math.max(total - tax, 0);
+
+  let gross = 0, withoutTax = 0;
+  for (const item of invoice.items || []) {
+    const amount = Number(item?.amount) || 0;
+    const rate = Math.max(Number(item?.taxRate) || 0, 0);
+    const plain = (Number(item?.price) || 0) * (Number(item?.quantity) || 1);
+    // price × quantity with no discount = the line was saved without its tax
+    const taxInside = rate > 0 && (Number(item?.discount) > 0 || amount > plain + 0.01);
+    gross += amount;
+    withoutTax += taxInside ? amount / (1 + rate / 100) : amount;
+  }
+  return round2(gross > 0 ? net * (withoutTax / gross) : net);
+};
+
+export const calculate = async (req, invoice, percent) => {
   const tenantCurrency = tenantCurrencyOf(req, invoice);
-  const baseAmount = round2(Number(invoice.total) || 0);
+  const baseAmount = amountWithoutTax(invoice);
   const amount = round2((baseAmount * percent) / 100);
   const tenantBaseAmount = await toTenantAmount(baseAmount, invoice, tenantCurrency);
   const tenantAmount = round2((tenantBaseAmount * percent) / 100);
-  return { baseAmount, amount, currency: invoice.currency || tenantCurrency, tenantCurrency, tenantBaseAmount, tenantAmount };
+  return { baseAmount, amount, currency: invoice.currency || tenantCurrency, tenantCurrency, tenantBaseAmount, tenantAmount, taxExcluded: true };
 };
 
 /** Invoice no longer paid / deleted: cancel open incentives, flag paid-out ones. */
@@ -439,6 +467,16 @@ export const onInvoiceStatusChange = async (req, invoice, previousStatus) => {
   } catch (err) {
     console.error("Incentive (invoice status change) error:", err);
   }
+  // The manager's monthly incentive is separate: a problem in one never stops the other
+  try {
+    if (!req.tenantDB || !invoice) return;
+    const wasPaid = previousStatus === "paid";
+    const isPaid = invoice.status === "paid";
+    if (isPaid && !wasPaid) await addInvoiceToManager(req, invoice);
+    else if (!isPaid && wasPaid) await removeInvoiceFromManager(req, invoice._id, "Invoice is no longer paid");
+  } catch (err) {
+    console.error("Manager incentive (invoice status change) error:", err);
+  }
 };
 
 /** Call after invoices were deleted. Never throws. */
@@ -449,23 +487,26 @@ export const onInvoicesDeleted = async (req, invoiceIds = []) => {
   } catch (err) {
     console.error("Incentive (invoice delete) error:", err);
   }
+  try {
+    if (!req.tenantDB) return;
+    for (const id of invoiceIds) await removeInvoiceFromManager(req, id, "Invoice was deleted");
+  } catch (err) {
+    console.error("Manager incentive (invoice delete) error:", err);
+  }
 };
 
 /* ───────────────────────── Reading ───────────────────────── */
 
 /**
  * Mongo filter for what this user may see:
- *   incentives permission → everything; manager → team; else → own.
- * Returns { filter, scope } where scope is "all" | "team" | "own".
+ *   incentives permission → everything; everyone else → only their own.
+ * A team manager does not see the team's incentives, only their own monthly
+ * one (managerIncentive.service).
+ * Returns { filter, scope } where scope is "all" | "own".
  */
 export const visibilityFilter = async (req) => {
   await fillOldSnapshots(req);
   if (canManageIncentives(req)) return { filter: {}, scope: "all" };
-  if (isManagerUser(req.user)) {
-    const { User } = getIncentiveModels(req);
-    const team = await getTeamMemberIds(User, req.user._id);
-    return { filter: { salesPerson: { $in: team } }, scope: "team" };
-  }
   return { filter: { salesPerson: req.user._id }, scope: "own" };
 };
 
@@ -525,6 +566,7 @@ const shapeRow = (r) => ({
   tenantCurrency: r.tenantCurrency,
   tenantBaseAmount: r.tenantBaseAmount,
   tenantAmount: r.tenantAmount,
+  taxExcluded: !!r.taxExcluded,
   invoicePaidAt: r.invoicePaidAt,
   status: r.status,
   statusNote: r.statusNote,
@@ -675,7 +717,7 @@ export const getPotential = async (req) => {
 
   const [invoices, existing] = await Promise.all([
     Invoice.find({ "items.deal": { $in: deals.map((d) => d._id) }, status: { $ne: "paid" } })
-      .select("invoicenumber items.deal total currency preferredCurrency totalPreferredCurrencyValue status dueDate")
+      .select("invoicenumber items subtotal discount tax taxType total currency preferredCurrency totalPreferredCurrencyValue status dueDate")
       .sort({ dueDate: 1 })
       .lean(),
     Incentive.find({ salesPerson: req.user._id, status: { $ne: "cancelled" } }).select("invoice").lean(),
@@ -720,7 +762,7 @@ const ACTION_TEXT = {
 export const STATUS_LABEL = { pending: "Pending", paid: "Paid", on_hold: "On Hold", rejected: "Rejected", cancelled: "Cancelled" };
 export const METHOD_LABEL = { cash: "Cash", cheque: "Cheque", upi: "UPI", bank_transfer: "Bank Transfer", online: "Online Payment", other: "Other" };
 /** "Gift card" when an "other" payment was given a name, else the normal label. */
-const methodText = (p) => (p?.method === "other" && p.otherName) || METHOD_LABEL[p?.method] || p?.method || "";
+export const methodText = (p) => (p?.method === "other" && p.otherName) || METHOD_LABEL[p?.method] || p?.method || "";
 
 /** One readable line per history entry (also used for deal / invoice activity). */
 export const describeHistory = (h, inc) => {
@@ -771,9 +813,9 @@ export const getIncentive = async (req, id) => {
     dealInfo: o.deal?._id ? { _id: o.deal._id, dealName: o.deal.dealName, stage: o.deal.stage } : null,
     paymentRecordedBy: o.payment?.recordedBy?._id ? fullName(o.payment.recordedBy) : "",
     paymentRecordedAt: o.payment?.recordedAt || null,
-    // Sales persons don't see the history of their incentives
-    canSeeHistory: scope !== "own",
-    history: (scope === "own" ? [] : [...(o.history || [])])
+    // Only those who manage incentives see the history (not sales persons or team managers)
+    canSeeHistory: scope === "all",
+    history: (scope !== "all" ? [] : [...(o.history || [])])
       .sort((a, b) => new Date(b.at) - new Date(a.at))
       .map((h) => ({
         _id: h._id, action: h.action, fromStatus: h.fromStatus, toStatus: h.toStatus, note: h.note,
@@ -819,11 +861,12 @@ export const invoiceIncentiveMap = async (req) => {
   return map;
 };
 
-/** Deal activity entries for this deal's incentives. */
+/** Deal activity entries for this deal's incentives (only those this user may see). */
 export const dealIncentiveEvents = async (req, dealId) => {
   if (!req.tenantDB || !isValidId(dealId)) return [];
   const { Incentive } = getIncentiveModels(req);
-  const docs = await withPeople(req, await Incentive.find({ deal: dealId }).lean());
+  const { filter } = await visibilityFilter(req);
+  const docs = await withPeople(req, await Incentive.find({ deal: dealId, ...filter }).lean());
   const events = [];
   for (const d of docs) {
     for (const h of d.history || []) events.push({ incentive: d, h });
@@ -1097,11 +1140,11 @@ export const getSummary = async (req) => {
 
 /* ───────────────────────── Managing (incentives permission) ───────────────────────── */
 
-const requireManage = (req) => {
+export const requireManage = (req) => {
   if (!canManageIncentives(req)) throw new HttpError(403, "You don't have permission to manage incentives");
 };
 
-const parsePayment = (p = {}, { requireAll = true } = {}) => {
+export const parsePayment = (p = {}, { requireAll = true } = {}) => {
   const method = p.method;
   if (requireAll || method !== undefined) {
     if (!PAYMENT_METHODS.includes(method)) throw new HttpError(400, "Choose a payment method");
@@ -1250,7 +1293,7 @@ export const editAmount = async (req, id, body = {}) => {
   } else if (body.tenantAmount !== undefined && body.tenantAmount !== "" && body.tenantAmount !== null) {
     const amt = round2(Number(body.tenantAmount));
     if (!Number.isFinite(amt) || amt < 0) throw new HttpError(400, "Invalid amount");
-    if (amt > tBase) throw new HttpError(400, "The incentive can't be more than the invoice total");
+    if (amt > tBase) throw new HttpError(400, "The incentive can't be more than the invoice amount");
     pct = tBase > 0 ? Math.round((amt / tBase) * 100 * 10000) / 10000 : 0;
     exactTenantAmount = amt;
   } else {

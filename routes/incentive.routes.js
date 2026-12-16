@@ -22,6 +22,16 @@ router.get("/settings", adminCreateOnly, incentiveController.getSettings);
 router.put("/settings/company", adminCreateOnly, incentiveController.updateCompanyPercent);
 router.put("/settings/users/:userId", adminCreateOnly, incentiveController.updateUserPercent);
 
+router.get("/settings/managers", adminCreateOnly, incentiveController.getManagerSettings);
+router.put("/settings/managers", adminCreateOnly, incentiveController.updateManagerPercent);
+router.put("/settings/managers/:userId", adminCreateOnly, incentiveController.updateOneManagerPercent);
+
+// Manager incentives, one per manager per month (must stay above "/:id")
+router.get("/managers", incentiveController.listManagers);
+router.get("/managers/:id", incentiveController.getManagerOne);
+router.patch("/managers/:id/status", incentiveController.changeManagerStatus);
+router.patch("/managers/:id/payment", incentiveController.updateManagerPayment);
+
 // Reading (scoped)
 router.get("/", incentiveController.list);
 router.get("/export", incentiveController.exportRows);
