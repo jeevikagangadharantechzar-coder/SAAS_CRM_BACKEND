@@ -178,7 +178,7 @@ export default {
       if (total < 0) total = 0;
 
       const invoiceFields = { items: formattedItems, subtotal, tax, taxType, taxAmount, discountValue, discountType, discount, total, currency, assignTo, dueDate, status, createdBy: req.user._id, ...rest };
-      invoiceFields.invoiceType = resolveInvoiceType({ requested: rest.invoiceType, toStatus: status });
+      invoiceFields.invoiceType = resolveInvoiceType(rest.invoiceType, status);
 
       if (PAID_FAMILY.includes(status)) {
         const payment = Math.min(Math.max(Number(paymentReceivedNow) || 0, 0), total);
@@ -329,9 +329,7 @@ export default {
 
       const currentStatus = invoice.status;
       const newStatus = status || currentStatus;
-      updateData.invoiceType = resolveInvoiceType({
-        requested: rest.invoiceType, current: invoice.invoiceType, fromStatus: currentStatus, toStatus: newStatus,
-      });
+      updateData.invoiceType = resolveInvoiceType(rest.invoiceType || invoice.invoiceType, newStatus);
 
       if (PAID_FAMILY.includes(newStatus)) {
         // Cumulative amount collected so far carries over between paid/partially_paid.

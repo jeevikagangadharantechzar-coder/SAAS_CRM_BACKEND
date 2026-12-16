@@ -76,7 +76,7 @@ const invoiceSchema = new mongoose.Schema(
     totalPreferredCurrencyValue: { type: Number, default: null },
 
     // Document title printed in the PDF header — label only, same format/logic for all.
-    // Set on every save from the status / the user's choice (utils/invoiceType.js);
+    // Set on every save according to the status (utils/invoiceType.js);
     // plain "Invoice" is no longer offered and only remains for old records.
     invoiceType: {
       type: String,
