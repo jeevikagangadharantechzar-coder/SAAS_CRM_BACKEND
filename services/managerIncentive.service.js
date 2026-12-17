@@ -16,7 +16,8 @@ import {
  *
  *   - The month is the one the client paid in.
  *   - The % and the member's manager are the ones at that moment; changing
- *     either later only affects invoices paid after it.
+ *     either later only affects invoices paid after it. The % of one invoice
+ *     in a month can be changed by hand until the month is paid out.
  *   - A month can be paid out once it is over.
  *
  *   Visibility: incentives permission → all; team manager → their own,
@@ -170,6 +171,10 @@ const addInvoice = async (req, invoice) => {
     invoice: invoice._id, invoiceNumber: invoice.invoicenumber || "", deal: deal._id, dealName: deal.dealName || "",
     member: member._id, memberName: fullName(member), paidAt: invoice.paidAt || new Date(),
     baseAmount: calc.tenantBaseAmount, percentage: percent, amount: calc.tenantAmount,
+  });
+  doc.history.push({
+    action: "invoice_added", invoiceNumber: invoice.invoicenumber || "", changes: { percentage: percent, amount: calc.tenantAmount },
+    ...actor(req), at: new Date(),
   });
   recount(doc);
   await doc.save();
@@ -326,6 +331,11 @@ const loadVisible = async (req, id) => {
 const describe = (h, d) => {
   const inv = `Invoice #${h.invoiceNumber}`;
   switch (h.action) {
+    case "invoice_added": return `${inv} added — ${h.changes.percentage}% = ${money(d.currency, h.changes.amount)}`;
+    case "percent_changed": {
+      const { percentage: p, amount: a } = h.changes;
+      return `${inv} changed from ${p[0]}% to ${p[1]}% (${money(d.currency, a[0])} → ${money(d.currency, a[1])})${h.note ? ` — ${h.note}` : ""}`;
+    }
     case "payment_recorded": return `${money(d.currency, h.changes?.amount ?? d.amount)} paid to ${d.managerName} via ${methodText(h.changes)}`;
     case "payment_updated": return "Payment details updated";
     case "status_changed": return `Moved from ${STATUS_LABEL[h.fromStatus]} to ${STATUS_LABEL[h.toStatus]}${h.note ? ` — ${h.note}` : ""}`;
@@ -334,6 +344,20 @@ const describe = (h, d) => {
     case "invoice_repaid": return `${inv} paid again`;
     default: return h.action;
   }
+};
+
+/** The saved history, plus an "added" step for invoices counted before that step was saved. */
+const fullHistory = (d) => {
+  const saved = new Set(d.history.filter((h) => h.action === "invoice_added").map((h) => h.invoiceNumber));
+  const added = d.lines.filter((l) => !saved.has(l.invoiceNumber)).map((l) => {
+    // Its % at that time, if it was changed by hand since
+    const first = d.history.find((h) => h.action === "percent_changed" && h.invoiceNumber === l.invoiceNumber)?.changes;
+    return {
+      _id: `added-${l.invoice}`, action: "invoice_added", invoiceNumber: l.invoiceNumber, at: l.paidAt,
+      changes: { percentage: first ? first.percentage[0] : l.percentage, amount: first ? first.amount[0] : l.amount },
+    };
+  });
+  return [...added, ...d.history].sort((a, b) => new Date(b.at) - new Date(a.at));
 };
 
 export const getManagerIncentive = async (req, id) => {
@@ -356,7 +380,7 @@ export const getManagerIncentive = async (req, id) => {
     members: [...members.values()].sort((a, b) => b.amount - a.amount),
     invoices: [...d.lines].sort((a, b) => new Date(b.paidAt) - new Date(a.paidAt)),
     paymentRecordedBy: d.payment?.recordedByName || "",
-    history: scope !== "all" ? [] : [...d.history].sort((a, b) => new Date(b.at) - new Date(a.at)).map((h) => ({
+    history: scope !== "all" ? [] : fullHistory(d).map((h) => ({
       _id: h._id, action: h.action, note: h.note, at: h.at, by: h.byName || (h.by ? "Deleted user" : "System"), description: describe(h, d),
     })),
   };
@@ -412,6 +436,28 @@ export const changeManagerStatus = async (req, id, body = {}) => {
   if (to === "paid") notifyManager(req, doc, `${what} (${money(doc.currency, doc.amount)}) was paid via ${methodText(doc.payment)}.`, "Incentive Paid", "paid");
   else if (to === "rejected") notifyManager(req, doc, `${what} was rejected${note ? `: ${note}` : "."}`, "Incentive Rejected", "rejected");
   else if (to === "on_hold") notifyManager(req, doc, `${what} is on hold${note ? `: ${note}` : "."}`, "Incentive On Hold", "on_hold");
+  return getManagerIncentive(req, id);
+};
+
+/** Another % for one invoice of the month. Body: { percentage, note }. The other invoices and the sales person's incentive stay as they are. */
+export const changeInvoicePercent = async (req, id, invoiceId, body = {}) => {
+  requireManage(req);
+  const doc = await loadVisible(req, id);
+  if (doc.status === "paid") throw new HttpError(400, "This month is already paid out. Move it out of Paid to change a %.");
+  const line = doc.lines.find((l) => idOf(l.invoice) === String(invoiceId));
+  if (!line) throw new HttpError(404, "This invoice is not in this month");
+  const to = parsePercent(body.percentage);
+  const { percentage: from, amount } = line;
+  if (to === from) throw new HttpError(400, `It is already ${to}%`);
+
+  line.percentage = to;
+  line.amount = round2((line.baseAmount * to) / 100);
+  recount(doc);
+  doc.history.push({
+    action: "percent_changed", invoiceNumber: line.invoiceNumber, note: String(body.note || "").trim().slice(0, 500),
+    changes: { percentage: [from, to], amount: [amount, line.amount] }, ...actor(req), at: new Date(),
+  });
+  await saveChange(doc);
   return getManagerIncentive(req, id);
 };
 

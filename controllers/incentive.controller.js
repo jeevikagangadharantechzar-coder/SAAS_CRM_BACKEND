@@ -31,6 +31,7 @@ export default {
   listManagers: handle((req) => mgr.listManagerIncentives(req, req.query)),
   getManagerOne: handle((req) => mgr.getManagerIncentive(req, req.params.id)),
   changeManagerStatus: handle((req) => mgr.changeManagerStatus(req, req.params.id, req.body || {})),
+  changeManagerInvoicePercent: handle((req) => mgr.changeInvoicePercent(req, req.params.id, req.params.invoiceId, req.body || {})),
   updateManagerPayment: handle((req) => mgr.updateManagerPayment(req, req.params.id, req.body || {})),
 
   // Reading — scoped (all / team / own)

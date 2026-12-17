@@ -31,6 +31,7 @@ router.get("/managers", incentiveController.listManagers);
 router.get("/managers/:id", incentiveController.getManagerOne);
 router.patch("/managers/:id/status", incentiveController.changeManagerStatus);
 router.patch("/managers/:id/payment", incentiveController.updateManagerPayment);
+router.patch("/managers/:id/invoices/:invoiceId/percent", incentiveController.changeManagerInvoicePercent);
 
 // Reading (scoped)
 router.get("/", incentiveController.list);

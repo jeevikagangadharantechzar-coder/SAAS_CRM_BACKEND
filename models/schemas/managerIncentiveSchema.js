@@ -35,7 +35,7 @@ const historySchema = new mongoose.Schema(
   {
     action: {
       type: String,
-      enum: ["status_changed", "payment_recorded", "payment_updated", "invoice_removed", "invoice_unpaid", "invoice_repaid"],
+      enum: ["invoice_added", "percent_changed", "status_changed", "payment_recorded", "payment_updated", "invoice_removed", "invoice_unpaid", "invoice_repaid"],
       required: true,
     },
     fromStatus: String,

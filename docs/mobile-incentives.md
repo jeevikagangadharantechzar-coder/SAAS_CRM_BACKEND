@@ -246,7 +246,7 @@ Example: in December the team's paid invoices are 10,000 + 20,000 + 30,000 = 60,
 
 - There is one record per manager per month. The month is the one the client paid in (India time).
 - The Admin sets one % for all managers, and can give a manager their own %.
-- The % and the member's manager are fixed at the moment the invoice is paid. One month can therefore hold invoices with different percentages.
+- The % and the member's manager are fixed at the moment the invoice is paid. The Admin can also set another % for one invoice. One month can therefore hold invoices with different percentages.
 - While the month is running, the amount grows. It can be paid out only after the month is over.
 - These records are separate from section 2. They are not in `GET /incentives`, the totals, the export or the analysis.
 
@@ -339,8 +339,9 @@ These need `permissions.incentives` (or Admin). Everyone else gets **403**, or *
 
 - **`PATCH /incentives/managers/:id/status`**: body `{ status, note?, payment? }`, with the same rules as in 2.6. A running month can't be changed (400).
 - **`PATCH /incentives/managers/:id/payment`**: edit the payment details while the month is `paid`.
+- **`PATCH /incentives/managers/:id/invoices/:invoiceId/percent`** (new): another % for one invoice of the month. Body `{ percentage, note? }`, 0 to 100. Works while the month is running too, but not when it is `paid` (400). `:invoiceId` is `invoice` from `invoices[]` in 3.2.
 
-Both return the detail (3.2). There is no "change amount" and no bulk payment for manager months.
+All three return the detail (3.2). There is no bulk payment for manager months.
 
 ---
 
