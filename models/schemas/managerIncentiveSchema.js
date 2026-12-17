@@ -4,8 +4,8 @@ import { INCENTIVE_MANUAL_STATUSES, PAYMENT_METHODS } from "./incentiveSchema.js
 /**
  * Manager incentive — one record per team manager per month.
  *
- * Each time an invoice of a team member becomes fully paid, a line is added to
- * their manager's month (the month the client paid, in India time) with the
+ * Each time an invoice of a team member (or of a deal they were set as manager
+ * on) becomes fully paid, a line is added to the manager's month (the month the client paid, in India time) with the
  * manager % at that moment. The month can be paid out once it is over.
  *
  * Stages: pending → paid | on_hold | rejected. While the month is still

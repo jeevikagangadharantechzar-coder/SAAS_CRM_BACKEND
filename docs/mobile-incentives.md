@@ -244,9 +244,10 @@ A team manager also earns an incentive: a % of **all paid invoices of their team
 
 Example: in December the team's paid invoices are 10,000 + 20,000 + 30,000 = 60,000 (after discount, without tax). At 2% the manager gets 1,200 for December.
 
+- **Deals with their own manager:** if the Admin set a manager on the deal, that manager gets the %, even when the sales person is not in their team. The sales person's own manager then gets nothing for that invoice. Only one manager is paid per invoice. So `members` and `invoices[].member` can hold a sales person from outside the team: label them "Sales person", not "Team member".
 - There is one record per manager per month. The month is the one the client paid in (India time).
 - The Admin sets one % for all managers, and can give a manager their own %.
-- The % and the member's manager are fixed at the moment the invoice is paid. The Admin can also set another % for one invoice. One month can therefore hold invoices with different percentages.
+- The % and the manager are fixed at the moment the invoice is paid. The Admin can also set another % for one invoice. One month can therefore hold invoices with different percentages.
 - While the month is running, the amount grows. It can be paid out only after the month is over.
 - These records are separate from section 2. They are not in `GET /incentives`, the totals, the export or the analysis.
 
@@ -328,7 +329,7 @@ All query parameters are optional:
 
 The row above plus:
 
-- `members`: `[{ _id, name, invoiceCount, teamAmount, amount }]`, what came from each team member, highest first.
+- `members`: `[{ _id, name, invoiceCount, teamAmount, amount }]`, what came from each sales person, highest first.
 - `invoices`: `[{ invoice, invoiceNumber, deal, dealName, member, memberName, paidAt, baseAmount, percentage, amount, reversed }]`, newest first. Mark the ones with `reversed: true` as "No longer paid".
 - `paymentRecordedBy`: name.
 - `canManage`, `canSeeHistory`, `history[]`: as in 2.4. The manager gets `canSeeHistory: false`, so hide the History section.

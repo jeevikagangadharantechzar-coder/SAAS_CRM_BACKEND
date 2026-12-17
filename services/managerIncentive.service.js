@@ -11,11 +11,15 @@ import {
  * Manager incentives (part of the Sales Incentives module).
  *
  *   A team manager earns the manager % of every paid invoice of their team
- *   (after discount, without tax), collected per month. The team member's own
+ *   (after discount, without tax), collected per month. The sales person's own
  *   incentive is not touched.
  *
+ *   A deal can have its own manager (deal.manager, set by the Admin, also for a
+ *   sales person outside their team): then that manager gets it instead of the
+ *   sales person's own one. One manager per invoice.
+ *
  *   - The month is the one the client paid in.
- *   - The % and the member's manager are the ones at that moment; changing
+ *   - The % and the manager are the ones at that moment; changing
  *     either later only affects invoices paid after it. The % of one invoice
  *     in a month can be changed by hand until the month is paid out.
  *   - A month can be paid out once it is over.
@@ -142,16 +146,17 @@ const addInvoice = async (req, invoice) => {
 
   const dealId = idOf((invoice.items || []).find((i) => i?.deal)?.deal);
   if (!dealId || !isValidId(dealId)) return;
+  const managerFields = { select: "firstName lastName role", populate: { path: "role", select: "name permissions.team_manager" } };
   const deal = await Deal.findById(dealId)
-    .select("dealName assignedTo")
-    .populate({
-      path: "assignedTo", select: "firstName lastName reportsTo",
-      populate: { path: "reportsTo", select: "firstName lastName role", populate: { path: "role", select: "name permissions.team_manager" } },
-    })
+    .select("dealName assignedTo manager")
+    .populate({ path: "assignedTo", select: "firstName lastName reportsTo", populate: { path: "reportsTo", ...managerFields } })
+    .populate({ path: "manager", ...managerFields })
     .lean();
   const member = deal?.assignedTo;
-  const manager = member?.reportsTo;
-  if (!manager?._id || !isManagerRole(manager.role)) return;
+  if (!member?._id) return;
+  // The manager the Admin set on this deal gets it, else the sales person's own manager: never both
+  const manager = [deal.manager, member.reportsTo].find((m) => m?._id && isManagerRole(m.role) && idOf(m) !== idOf(member));
+  if (!manager) return;
 
   const { percent } = percentOf(await getSettingsDoc(IncentiveSetting), manager._id);
   if (!(percent > 0)) return;
