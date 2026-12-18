@@ -4,6 +4,8 @@ import { protect, adminOrAssigned, adminOnly, adminCreateOnly, adminOrSales, req
 import leadTableColumnsController from "../controllers/leadTableColumns.controller.js";
 import upload from "../middlewares/upload.js";
 import checkPlanFeature from "../middlewares/checkPlanFeature.js";
+// Import / export: not for sales persons or team managers
+import { dataToolsOnly } from "../services/dataTools.service.js";
 
 const router = express.Router();
 
@@ -30,8 +32,8 @@ router.get("/table-columns", leadTableColumnsController.getLeadTableColumns);
 router.put("/table-columns", adminCreateOnly, leadTableColumnsController.updateLeadTableColumns);
 
 //  IMPORT / EXPORT ROUTES
-router.get("/export", indexControllers.leadsController.exportLeads);
-router.post("/bulk-import", adminOrSales, indexControllers.leadsController.bulkImportLeads);
+router.get("/export", dataToolsOnly, indexControllers.leadsController.exportLeads);
+router.post("/bulk-import", adminOrSales, dataToolsOnly, indexControllers.leadsController.bulkImportLeads);
 
 //  CREATE ROUTE
 router.post(

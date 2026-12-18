@@ -1,6 +1,8 @@
 import express from "express";
 import { protect, adminCreateOnly } from "../middlewares/auth.middleware.js";
 import checkPlanFeature from "../middlewares/checkPlanFeature.js";
+// Export: not for sales persons or team managers
+import { dataToolsOnly } from "../services/dataTools.service.js";
 import incentiveController from "../controllers/incentive.controller.js";
 
 /**
@@ -35,7 +37,7 @@ router.patch("/managers/:id/invoices/:invoiceId/percent", incentiveController.ch
 
 // Reading (scoped)
 router.get("/", incentiveController.list);
-router.get("/export", incentiveController.exportRows);
+router.get("/export", dataToolsOnly, incentiveController.exportRows);
 router.get("/potential", incentiveController.potential);
 router.get("/insights", incentiveController.insights);
 router.get("/analysis", incentiveController.analysis);

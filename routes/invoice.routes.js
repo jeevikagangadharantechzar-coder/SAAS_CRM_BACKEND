@@ -2,6 +2,8 @@ import express from "express";
 import indexController from "../controllers/index.controllers.js";
 import { protect, requirePermission } from "../middlewares/auth.middleware.js";
 import checkPlanFeature from "../middlewares/checkPlanFeature.js";
+// PDF download: not for sales persons or team managers (they get the picture preview)
+import { dataToolsOnly } from "../services/dataTools.service.js";
 
 const router = express.Router();
 
@@ -47,7 +49,13 @@ router.delete(
 //download the invoice
 router.get(
   "/download/:id",
+  dataToolsOnly,
   indexController.invoiceController.generateInvoicePDF
+);
+//view-only preview: the invoice as a picture (no PDF file) — open to everyone who can view it
+router.get(
+  "/preview/:id",
+  indexController.invoiceController.previewInvoiceImage
 );
 //send the invoice throuth email
 router.post(

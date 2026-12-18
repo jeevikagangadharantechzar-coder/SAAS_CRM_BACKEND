@@ -1,4 +1,4 @@
-# Mobile app: Sales Incentives module (+ manager file rules)
+# Mobile app: Sales Incentives module (+ manager file rules, import / export / download)
 
 All paths are relative to the API base the app already uses (the same one in front of `/invoices/...`). Every call needs `Authorization: Bearer <token>`.
 
@@ -193,7 +193,7 @@ If the user can't see the incentive, the server returns **404**.
   - an estimate at today's %. The final amount is fixed when the invoice is fully paid;
   - users without the Sales role get an empty result.
   - On the web, tapping "Waiting on client payment" opens the invoice list showing only these invoices. Do the same in the app, if the user has `permissions.invoices`.
-- `GET /incentives/export`: same filters as 2.2, without paging. Returns `{ scope, currency, total, incentives: [row] }`. The web app builds its Excel sheet from this.
+- `GET /incentives/export`: same filters as 2.2, without paging. Returns `{ scope, currency, total, incentives: [row] }`. The web app builds its Excel sheet from this. Sales persons and managers get **403** (section 7).
 - `GET /incentives/insights?period&salesPerson&tz`: everything the web Analysis tab shows.
   - `period` is `overall` (default, all time), `this_month`, `last_month`, `this_quarter` or `this_year`. `tz` is as in 2.2.
   - `range`: `{ from, to, prevFrom, prevTo }`. A running period is compared with the same days of the previous one. `to` and `prevTo` are exclusive. For `overall`, `range`, `earned.before`, `growth` and `speed.averageBefore` are `null`.
@@ -413,8 +413,8 @@ The deal activity response can now include entries like this:
   - invoices of their team;
   - invoices of a deal the Admin attached to them;
   - their own (assigned to or created by them).
-  - A manager can **only view** an invoice that is not their own. It has `readOnly: true` in `GET /invoices/getInvoice`, `GET /invoices/getSingle/:id` and `GET /deals/:id/invoices`. Hide Edit, Delete, status change and Send to Email; keep Preview and Download.
-  - If the app still tries: changing, deleting or emailing it returns **403**. Opening or downloading an invoice outside this list returns **404**.
+  - A manager can **only view** an invoice that is not their own. It has `readOnly: true` in `GET /invoices/getInvoice`, `GET /invoices/getSingle/:id` and `GET /deals/:id/invoices`. Hide Edit, Delete, status change and Send to Email; keep Preview. (Download is gone for managers, see section 7.)
+  - If the app still tries: changing, deleting or emailing it returns **403**. Opening or previewing an invoice outside this list returns **404**.
   - A manager whose role has `permissions.invoices_view_all` still sees every invoice, without `readOnly`. Nothing changes for other roles.
 - **Document Hub:** managers see their team's documents. They can open them, mark them viewed and comment, but cannot delete them.
 - **New lead/deal timeline types:**
@@ -424,7 +424,47 @@ The deal activity response can now include entries like this:
 
 ---
 
-## 7. Checklist
+## 7. Import, export and download (new)
+
+**Sales persons and team managers can no longer import, export or download data.** Everyone else keeps what they had: Admin, Finance, Accounts and any custom role.
+
+Who is blocked:
+- a role named **Sales** (any case), or
+- any non-Admin role with `permissions.team_manager: true` (a manager), whatever its name.
+
+Rule in code (same as the web app):
+```js
+const name = (user.role?.name || "").toLowerCase();
+const blocked = name !== "admin" && (user.role?.permissions?.team_manager || name === "sales");
+```
+
+**Hide these for blocked users:**
+
+| Screen | Hide |
+|---|---|
+| Leads | Download Template, Import, Export (All / Follow-ups) |
+| Deals | Download Template, Import, Export (All / Follow-ups) |
+| Invoices | Export, and **Download** (PDF) on each invoice |
+| Incentives | Export |
+| Team Analytics, Deal / Won / Loss / Lead Loss Analysis | Export, PDF, CSV buttons |
+
+**The backend refuses them too.** These return **403** with `{ "code": "DATA_TOOLS_BLOCKED", "message": "Import, export and download are not available for your role" }`:
+- `GET /leads/export`, `POST /leads/bulk-import`
+- `GET /deals/export`, `POST /deals/bulk-import`
+- `GET /incentives/export`
+- `GET /invoices/download/:id` (the invoice PDF)
+- `GET /deals/analytics/lost/export`
+
+**Invoice preview for blocked users (new endpoint):** they can still **see** an invoice, but not get the PDF file.
+- `GET /invoices/preview/:id` returns the invoice as **one PNG picture** (`Content-Type: image/png`, about 1191 px wide, A4 page look). It works for everyone who can view the invoice, with the same 404 rule as before.
+- Show it in an image viewer with pinch zoom. **Don't** offer save, share or "open in" for it.
+- Users who can download can keep using `GET /invoices/download/:id` for preview and download, as before.
+
+**Not changed:** downloading or viewing attachments, images, Document Hub files, chat / email / WhatsApp media and voice notes stays open to everyone who could already do it.
+
+---
+
+## 8. Checklist
 
 - [ ] "Incentives" menu entry, following the visibility rule in section 1.
 - [ ] List screen (`GET /incentives`): stage filter chips and totals.
@@ -437,3 +477,5 @@ The deal activity response can now include entries like this:
 - [ ] Remove anything built against the old `/users/my-incentives`, if you started on it.
 - [ ] Managers: no delete button on saved files; handle 403.
 - [ ] Managers: hide Edit, Delete, status change and Send to Email on invoices with `readOnly: true`.
+- [ ] Sales persons and managers: hide Import, Export, Template and invoice Download (section 7); handle 403 `DATA_TOOLS_BLOCKED`.
+- [ ] Sales persons and managers: invoice preview from `GET /invoices/preview/:id` (PNG picture, no save or share).

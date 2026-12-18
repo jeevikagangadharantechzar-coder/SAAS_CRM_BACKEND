@@ -512,6 +512,53 @@ export default {
     }
   },
 
+  // View-only preview: the same invoice template as the PDF, sent as one PNG
+  // picture (A4 width, page margins kept) instead of a PDF file. Used by every
+  // role that can view the invoice — sales persons and managers have no PDF
+  // download, so this is how they see it.
+  previewInvoiceImage: async (req, res) => {
+    let page;
+    try {
+      const invoiceId = req.params.id;
+      if (!mongoose.Types.ObjectId.isValid(invoiceId)) return res.status(400).json({ error: "Invalid invoice ID" });
+      const Invoice = getInvoice(req);
+      const denied = await viewDenied(req, Invoice, invoiceId);
+      if (denied) return res.status(denied.status).json({ message: denied.message, error: denied.message });
+      const invoice = await Invoice.findById(invoiceId)
+        .populate("assignTo", "firstName lastName email")
+        .populate("items.deal", "dealName value stage email companyName address country phoneNumber");
+      if (!invoice) return res.status(404).json({ error: "Invoice not found" });
+
+      const Settings = req.tenantDB ? getTenantModels(req.tenantDB).Settings : SettingsLegacy;
+      const settings = await Settings.findOne();
+      const logoDataURI = getInvoiceLogoDataURI(settings);
+
+      const templatePath = path.join(process.cwd(), "views", "invoiceTemplate.ejs");
+      if (!fs.existsSync(templatePath)) return res.status(500).json({ error: "Template file not found" });
+
+      const templateData = await ejs.renderFile(templatePath, { invoice, logoDataURI, settings }, { async: true });
+      const browser = await getBrowser();
+      page = await browser.newPage();
+      // 210mm at 96dpi ≈ 794px; scale 1.5 keeps the text sharp when zoomed
+      await page.setViewport({ width: 794, height: 1123, deviceScaleFactor: 1.5 });
+      await page.emulateMediaType("print");
+      await page.setContent(templateData, { waitUntil: "networkidle0" });
+      // Same page margins as the PDF (20mm top/bottom, 10mm left/right)
+      await page.addStyleTag({ content: "html{background:#fff}body{margin:0!important;padding:20mm 10mm!important;box-sizing:border-box}" });
+      const image = Buffer.from(await page.screenshot({ type: "png", fullPage: true }));
+
+      res.setHeader("Content-Type", "image/png");
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Content-Length", image.length);
+      return res.end(image);
+    } catch (error) {
+      console.error("Error generating invoice preview:", error);
+      res.status(500).json({ error: "Failed to generate preview", details: error.message });
+    } finally {
+      if (page) await page.close().catch(() => {});
+    }
+  },
+
   sendInvoiceEmail: async (req, res) => {
     try {
       const { id } = req.params;

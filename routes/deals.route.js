@@ -12,6 +12,8 @@ import {
 } from "../middlewares/auth.middleware.js";
 import upload from "../middlewares/upload.js";
 import checkPlanFeature from "../middlewares/checkPlanFeature.js";
+// Import / export: not for sales persons or team managers
+import { dataToolsOnly } from "../services/dataTools.service.js";
 
 const router = express.Router();
 
@@ -34,8 +36,8 @@ router.get(
 );
 
 // Import / Export routes — must stay above the generic "/:id" routes below
-router.get("/export", indexControllers.dealsController.exportDeals);
-router.post("/bulk-import", adminOrSales, indexControllers.dealsController.bulkImportDeals);
+router.get("/export", dataToolsOnly, indexControllers.dealsController.exportDeals);
+router.post("/bulk-import", adminOrSales, dataToolsOnly, indexControllers.dealsController.bulkImportDeals);
 router.get("/check-duplicate", indexControllers.dealsController.checkDuplicateDeal);
 
 // Rejected deals — dedicated list + bulk delete + reject action (specific
