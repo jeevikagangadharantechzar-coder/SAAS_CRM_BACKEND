@@ -1,5 +1,7 @@
 import { getTenantModels } from "../models/tenant/index.js";
 import { getExchangeRate }  from "../services/currencyService.js";
+import { hasRolePermission } from "../middlewares/auth.middleware.js";
+import { isTeamInvoiceUser, teamInvoiceFilter } from "../services/invoiceAccess.service.js";
 
 // Legacy fallbacks
 import LeadLegacy    from "../models/leads.model.js";
@@ -38,12 +40,14 @@ export default {
 
       const totalDealsWon = await Deal.countDocuments({ stage: "Closed Won", ...wonDateFilter });
 
-      const userRole = req.user?.role?.name?.toLowerCase();
-      const userId   = req.user?._id;
+      // Whose invoices count — same rule as getAllInvoices (invoice.controller.js)
+      let scope = {};
+      if (isTeamInvoiceUser(req)) scope = await teamInvoiceFilter(req);
+      else if (!hasRolePermission(req, "invoices_view_all"))
+        scope = { $or: [{ assignTo: req.user._id }, { createdBy: req.user._id }] };
 
       const revenueByCurrency = {};
-      let paidQuery = { status: { $in: PAID_FAMILY }, ...(dateFilter.createdAt && { createdAt: dateFilter.createdAt }) };
-      if (userRole !== "admin") paidQuery.assignTo = userId;
+      const paidQuery = { ...scope, status: { $in: PAID_FAMILY }, ...(dateFilter.createdAt && { createdAt: dateFilter.createdAt }) };
       const paidInvoices = await Invoice.find(paidQuery);
       paidInvoices.forEach(inv => {
         const curr   = inv.currency;
@@ -59,8 +63,7 @@ export default {
       });
 
       const pendingInvoicesByCurrency = {};
-      let pendingQuery = { status: "unpaid", ...(dateFilter.createdAt && { createdAt: dateFilter.createdAt }) };
-      if (userRole !== "admin") pendingQuery.assignTo = userId;
+      const pendingQuery = { ...scope, status: "unpaid", ...(dateFilter.createdAt && { createdAt: dateFilter.createdAt }) };
       const pendingInvoices = await Invoice.find(pendingQuery);
       const pendingGrouped  = {};
       pendingInvoices.forEach(inv => {
