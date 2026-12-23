@@ -102,7 +102,8 @@ const allowedOrigins = [
   "https://tzicrm.com",
   "https://www.tzicrm.com",
   "https://techzarinfo.com",
-  "https://www.techzarinfo.com"
+  "https://www.techzarinfo.com",
+  "https://techzarinfo.stagingzar.com"
 ];
 
 if (process.env.FRONTEND_URL && !allowedOrigins.includes(process.env.FRONTEND_URL)) {
