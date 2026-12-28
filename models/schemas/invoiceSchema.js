@@ -78,11 +78,12 @@ const invoiceSchema = new mongoose.Schema(
     // Document title printed in the PDF header — label only, same format/logic for all.
     // Set on every save according to the status (utils/invoiceType.js);
     // plain "Invoice" is no longer offered and only remains for old records.
+    // "Performa Invoice" is the old misspelling: still allowed so records saved
+    // with it stay valid, and turned into "Proforma Invoice" whenever it is set.
     invoiceType: {
       type: String,
-      enum: ["Invoice", "Performa Invoice", "Credit Note", "Service Invoice"],
-      // Earlier spelling — converted on save so those invoices still validate
-      set: (v) => (v === "Proforma Invoice" ? "Performa Invoice" : v),
+      enum: ["Invoice", "Proforma Invoice", "Performa Invoice", "Credit Note", "Service Invoice"],
+      set: (v) => (v === "Performa Invoice" ? "Proforma Invoice" : v),
       default: "Invoice",
     },
 
