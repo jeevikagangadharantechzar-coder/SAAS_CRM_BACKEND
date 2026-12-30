@@ -91,6 +91,8 @@ const invoiceSchema = new mongoose.Schema(
     // invoice. Empty falls back to the deal's own values on the PDF.
     clientName:  { type: String, default: "" },
     clientEmail: { type: String, default: "" },
+    // CC of the last "Send to Email" — pre-filled the next time it is sent
+    ccEmails:    { type: [String], default: [] },
     clientPhone: { type: String, default: "" },
 
     // Client-side fields that vary by country/client — not always applicable

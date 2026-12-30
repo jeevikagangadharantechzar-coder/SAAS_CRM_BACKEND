@@ -19,6 +19,8 @@ import { propagateClientDetails, invoiceToDealFields, invoiceDealIds } from "../
 import { onInvoiceStatusChange, onInvoicesDeleted } from "../services/incentive.service.js";
 // Team managers: see their team's invoices (same rule as deals), change only their own
 import { isTeamInvoiceUser, teamInvoiceFilter, markReadOnly, viewDenied, changeDenied } from "../services/invoiceAccess.service.js";
+// Activity log: who edited / emailed / deleted an invoice (kept after a delete, never throws)
+import { logInvoiceEdit, logInvoiceEmail, logInvoiceDeletes, invoiceActivityLog } from "../services/invoiceLog.service.js";
 
 // Push client details typed on an invoice to its deal(s) and every invoice/proposal of
 // that deal. Never fails the invoice request — errors are only logged.
@@ -44,6 +46,14 @@ const softDeleteInvoiceAssignments = async (req, invoiceIds) => {
 
 // Statuses where an invoice is considered (at least partly) paid and tracks amountPaid
 const PAID_FAMILY = ["paid", "partially_paid"];
+
+// "Send to Email" To / CC: an array or "a@x.com, b@y.com" → clean list, no repeats
+const EMAIL_RE = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
+const emailList = (v) => {
+  const all = (Array.isArray(v) ? v : String(v || "").split(/[,;\s]+/)).map(e => String(e || "").trim()).filter(Boolean);
+  const seen = new Set();
+  return all.filter(e => { const k = e.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; });
+};
 
 // Invoice PDFs use the Message Template Logo from Settings, same as proposals
 // and email campaigns — the Company Logo is only a fallback when none is set.
@@ -235,7 +245,10 @@ export default {
         .populate("items.deal", "dealName value stage companyName email address country phoneNumber")
         .populate("statusHistory.changedBy", "firstName lastName"); // "who" in the Activity tab
       if (!invoice) return res.status(404).json({ message: "Invoice not found" });
-      res.status(200).json(markReadOnly(req, invoice));
+      const shown = markReadOnly(req, invoice);
+      // Edits, emails (each send) with who did them — for the Activity tab
+      const activityLog = await invoiceActivityLog(req, invoice._id);
+      res.status(200).json({ ...(shown.toJSON ? shown.toJSON() : shown), activityLog });
     } catch (error) { res.status(500).json({ error: error.message }); }
   },
 
@@ -261,9 +274,18 @@ export default {
 
       const invoices = await Invoice.find(filter)
         .populate("assignTo", "firstName lastName email")
-        .populate("items.deal", "dealName value stage")
+        .populate("items.deal", "dealName value stage companyName")
         .sort({ createdAt: -1 });
-      res.status(200).json(markReadOnly(req, invoices));
+      // "Created By" column: a name next to createdBy (createdBy itself stays the plain id)
+      const User = req.tenantDB ? getTenantModels(req.tenantDB).User : null;
+      const creatorIds = [...new Set(invoices.map(i => String(i.createdBy || "")).filter(Boolean))];
+      const creators = User && creatorIds.length ? await User.find({ _id: { $in: creatorIds } }).select("firstName lastName").lean() : [];
+      const creatorName = new Map(creators.map(u => [String(u._id), `${u.firstName || ""} ${u.lastName || ""}`.trim()]));
+      const shown = markReadOnly(req, invoices).map(inv => {
+        const o = inv.toJSON ? inv.toJSON() : inv;
+        return { ...o, createdByName: creatorName.get(String(o.createdBy || "")) || "" };
+      });
+      res.status(200).json(shown);
     } catch (error) {
       console.error("Error fetching invoices:", error);
       res.status(500).json({ error: "Internal server error" });
@@ -405,6 +427,8 @@ export default {
       if (updated && Object.keys(changedClient).length)
         await syncInvoiceClientToDeals(req, updated.items, invoiceToDealFields(changedClient));
 
+      await logInvoiceEdit(req, invoice, updated);
+
       // Became paid → incentive created; left paid → incentive cancelled / flagged
       await onInvoiceStatusChange(req, updated, currentStatus);
 
@@ -443,6 +467,7 @@ export default {
       if (denied) return res.status(denied.status).json({ message: denied.message, error: denied.message });
       const invoice = await Invoice.findById(req.params.id);
       if (!invoice) return res.status(404).json({ message: "Invoice not found" });
+      await logInvoiceDeletes(req, [invoice]); // before the delete: keeps its history for the deal
       await softDeleteInvoiceAssignments(req, [invoice._id]);
       await Invoice.findByIdAndDelete(req.params.id);
       await onInvoicesDeleted(req, [invoice._id]);
@@ -461,6 +486,7 @@ export default {
       if (roleName !== "admin") query.assignTo = req.user._id;
       const toDelete = await Invoice.find(query);
       if (toDelete.length === 0) return res.status(404).json({ success: false, message: "No invoices found to delete" });
+      await logInvoiceDeletes(req, toDelete); // before the delete: keeps their history for the deals
       await softDeleteInvoiceAssignments(req, toDelete.map((inv) => inv._id));
       const result = await Invoice.deleteMany(query);
       await onInvoicesDeleted(req, toDelete.map((inv) => inv._id));
@@ -562,7 +588,7 @@ export default {
   sendInvoiceEmail: async (req, res) => {
     try {
       const { id } = req.params;
-      const { fromEmail, toEmail } = req.body;
+      const { fromEmail, toEmail, ccEmails } = req.body || {};
       if (!mongoose.Types.ObjectId.isValid(id)) return res.status(400).json({ error: "Invalid invoice ID" });
       const Invoice = getInvoice(req);
       const denied = await changeDenied(req, Invoice, id);
@@ -574,8 +600,18 @@ export default {
       const clientEmails = invoice.clientEmail
         ? [invoice.clientEmail]
         : (invoice.items || []).map(i => i.deal?.email).filter(Boolean);
-      const targetEmails = toEmail ? [toEmail] : clientEmails;
+      // To: typed in the send popup ("a@x.com, b@y.com" allowed), else the client email
+      const typedTo = emailList(toEmail);
+      const targetEmails = typedTo.length ? typedTo : [...new Set(clientEmails.map(e => String(e).trim()).filter(Boolean))];
       if (targetEmails.length === 0) return res.status(400).json({ error: "No client emails found in invoice deals" });
+      // CC: sent with the popup (saved for next time); not sent → the saved CC
+      const ccGiven = ccEmails !== undefined;
+      const ccRaw = ccGiven ? emailList(ccEmails) : emailList(invoice.ccEmails);
+      const bad = [...typedTo, ...ccRaw].filter(e => !EMAIL_RE.test(e));
+      if (bad.length) return res.status(400).json({ error: `Not a valid email: ${bad.join(", ")}` });
+      const toKeys = new Set(targetEmails.map(e => e.toLowerCase()));
+      const cc = ccRaw.filter(e => !toKeys.has(e.toLowerCase()));
+      if (cc.length > 20) return res.status(400).json({ error: "You can add up to 20 CC emails" });
 
       const Settings = req.tenantDB ? getTenantModels(req.tenantDB).Settings : SettingsLegacy;
       const settings = await Settings.findOne();
@@ -607,9 +643,8 @@ export default {
           mimetype: "application/pdf",
           size: pdfBuffer.length,
         };
-        for (const email of targetEmails) {
-          await sendEmailWithAttachments(email, subject, message, "", "", [attachment], [], settings.invoiceSenderEmail);
-        }
+        // One email: everyone in To and CC can see each other
+        await sendEmailWithAttachments(targetEmails.join(", "), subject, message, cc.join(", "), "", [attachment], [], settings.invoiceSenderEmail);
       } else {
         // No tenant Gmail connected — fall back to the shared platform mailbox
         const transporter = nodemailer.createTransport({
@@ -620,19 +655,20 @@ export default {
         const finalFromEmail = fromEmail || req.tenant?.adminEmail || process.env.EMAIL_USER;
         const fromName = settings?.companyName || req.tenant?.name || "CRM Software";
 
-        for (const email of targetEmails) {
-          await transporter.sendMail({
-            from: `"${fromName}" <${finalFromEmail}>`,
-            to: email,
-            subject,
-            text: message,
-            attachments: [{ filename: attachmentFilename, content: pdfBuffer }],
-          });
-        }
+        await transporter.sendMail({
+          from: `"${fromName}" <${finalFromEmail}>`,
+          to: targetEmails,
+          ...(cc.length ? { cc } : {}),
+          subject,
+          text: message,
+          attachments: [{ filename: attachmentFilename, content: pdfBuffer }],
+        });
       }
 
       invoice.emailSentAt = new Date();
+      if (ccGiven) invoice.ccEmails = cc; // remembered for the next send
       await invoice.save();
+      await logInvoiceEmail(req, invoice, targetEmails, cc);
 
       // --- NEW LOGIC: Store sent invoice in Document Hub ---
       const invoicesDir = path.join(process.cwd(), "uploads", "invoices");

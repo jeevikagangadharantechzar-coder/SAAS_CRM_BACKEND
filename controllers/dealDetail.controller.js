@@ -11,6 +11,7 @@ import UserLegacy      from "../models/user.model.js";
 import { attachPersonRoles } from "../services/team.service.js";
 import { dealIncentiveEvents, describeHistory } from "../services/incentive.service.js";
 import { markReadOnly } from "../services/invoiceAccess.service.js";
+import { dealInvoiceLogs, describeInvoiceLog, wasPaidDelete } from "../services/invoiceLog.service.js";
 
 const getModels = (req) => {
   if (req.tenantDB) return getTenantModels(req.tenantDB);
@@ -249,6 +250,53 @@ export default {
           }
         }
       });
+
+      // Invoice log: edits, every email send, deletes. A deleted invoice is no
+      // longer in the Invoice collection, so its created / status steps come
+      // from the copy saved at delete time, and all its events get deleted: true.
+      try {
+        const logs = await dealInvoiceLogs(req, dealId);
+        const deletedIds = new Set(logs.filter((l) => l.action === "deleted").map((l) => String(l.invoice)));
+        const person = (id, name) => (id || name ? { id: id || null, name: name || "Deleted user" } : null);
+        for (const l of logs) {
+          const deleted = deletedIds.has(String(l.invoice));
+          if (l.action === "deleted") {
+            const m = l.meta || {};
+            const history = m.statusHistory || [];
+            if (history.length) {
+              events.push({
+                type: "invoice_created", deleted: true,
+                description: `Invoice #${l.invoiceNumber} created (${history[0].status})`,
+                performedBy: person(history[0].changedBy, history[0].byName) || person(m.createdBy, m.createdByName),
+                timestamp: history[0].changedAt || m.createdAt,
+              });
+              history.slice(1).forEach((h) => events.push({
+                type: "invoice_status_changed", deleted: true,
+                description: `Invoice #${l.invoiceNumber} status changed to ${h.status}${h.amountPaid ? ` (paid ${h.amountPaid})` : ""}`,
+                performedBy: person(h.changedBy, h.byName),
+                timestamp: h.changedAt,
+              }));
+            } else if (m.createdAt) {
+              events.push({
+                type: "invoice_created", deleted: true,
+                description: `Invoice #${l.invoiceNumber} created`,
+                performedBy: person(m.createdBy, m.createdByName),
+                timestamp: m.createdAt,
+              });
+            }
+          }
+          events.push({
+            type: `invoice_${l.action}`, // invoice_edited | invoice_emailed | invoice_deleted
+            deleted,
+            ...(l.action === "deleted" ? { wasPaid: wasPaidDelete(l) } : {}),
+            description: describeInvoiceLog(l, true),
+            performedBy: person(l.by, l.byName),
+            timestamp: l.at,
+          });
+        }
+      } catch (logErr) {
+        console.error("Deal activity: invoice log error:", logErr);
+      }
 
       if (Meeting) {
         const meetings = await Meeting.find({ dealId })

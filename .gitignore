@@ -137,3 +137,5 @@ dist
 
 # Upload files (ignore all user uploads)
 /uploads/
+# Internal docs (e.g. the mobile developer notes) — kept locally, not in git
+/docs/

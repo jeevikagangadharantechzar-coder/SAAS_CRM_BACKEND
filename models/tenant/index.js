@@ -54,6 +54,7 @@ import assignmentConfigSchema     from "../schemas/assignmentConfigSchema.js";
 import incentiveSchema            from "../schemas/incentiveSchema.js";
 import incentiveSettingSchema     from "../schemas/incentiveSettingSchema.js";
 import managerIncentiveSchema     from "../schemas/managerIncentiveSchema.js";
+import invoiceLogSchema           from "../schemas/invoiceLogSchema.js";
 
 
 const MODEL_MAP = [
@@ -113,6 +114,9 @@ const MODEL_MAP = [
   ["Incentive",             incentiveSchema],
   ["IncentiveSetting",      incentiveSettingSchema],
   ["ManagerIncentive",      managerIncentiveSchema],
+  ["InvoiceLog",            invoiceLogSchema],
+  // Invoices table column layout — same shape as the Leads one
+  ["InvoiceTableConfig",    leadTableConfigSchema],
 ];
 
 /**
@@ -190,5 +194,7 @@ export function getTenantModels(conn) {
     Incentive:             conn.model("Incentive"),
     IncentiveSetting:      conn.model("IncentiveSetting"),
     ManagerIncentive:      conn.model("ManagerIncentive"),
+    InvoiceLog:            conn.model("InvoiceLog"),
+    InvoiceTableConfig:    conn.model("InvoiceTableConfig"),
   };
 }

@@ -1,6 +1,7 @@
 import express from "express";
 import indexController from "../controllers/index.controllers.js";
-import { protect, requirePermission } from "../middlewares/auth.middleware.js";
+import { protect, requirePermission, adminCreateOnly } from "../middlewares/auth.middleware.js";
+import invoiceTableColumnsController from "../controllers/invoiceTableColumns.controller.js";
 import checkPlanFeature from "../middlewares/checkPlanFeature.js";
 // PDF download: not for sales persons or team managers (they get the picture preview)
 import { dataToolsOnly } from "../services/dataTools.service.js";
@@ -26,6 +27,9 @@ router.get(
   "/getInvoice",
   indexController.invoiceController.getAllInvoices
 );
+//Invoices table columns: everyone reads the layout, only Admin changes it (like Leads)
+router.get("/table-columns", invoiceTableColumnsController.getInvoiceTableColumns);
+router.put("/table-columns", adminCreateOnly, invoiceTableColumnsController.updateInvoiceTableColumns);
 //get the single invoice by id
 router.get(
   "/getSingle/:id",
