@@ -116,7 +116,7 @@ const invoiceSchema = new mongoose.Schema(
       },
     ],
     // What the quantity column means on this invoice (shown as its header)
-    quantityLabel: { type: String, enum: ["Hours", "Days", "Qty"], default: "Hours" },
+    quantityLabel: { type: String, enum: ["Hours", "Days", "Months", "Qty"], default: "Hours" },
 
     // Admin-defined ad-hoc fields, since invoice requirements vary by country/client
     // and can't all be anticipated up front

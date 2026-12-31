@@ -293,6 +293,7 @@
         const showHsn = breakdownRows.some(r => r.hsnSac && String(r.hsnSac).trim());
         const showQty = breakdownRows.some(r => r.quantity !== null && r.quantity !== undefined && r.quantity !== "");
         const qtyHeader = invoice.quantityLabel === "Days" ? "Total Days"
+          : invoice.quantityLabel === "Months" ? "Total Months"
           : invoice.quantityLabel === "Qty" ? "Qty"
           : "Total Effort (Hours)";
       %>

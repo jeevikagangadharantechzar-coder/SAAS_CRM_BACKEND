@@ -84,7 +84,7 @@ const invoiceSchema = new mongoose.Schema({
       quantity: { type: Number, default: null },
     },
   ],
-  quantityLabel: { type: String, enum: ["Hours", "Days", "Qty"], default: "Hours" },
+  quantityLabel: { type: String, enum: ["Hours", "Days", "Months", "Qty"], default: "Hours" },
   customFields: [
     {
       label: { type: String, required: true },
